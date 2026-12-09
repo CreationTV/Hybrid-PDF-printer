@@ -1,0 +1,115 @@
+# Hybrid PDF -> monoline handwriting conversion pipeline.
+# Font paths are resolved relative to the project root.
+
+fonts:
+  primary_font: "fonts_tfont/如果梦万国库_kvenjoy_如果梦.tfont"
+  fallback_font: "fonts_fallback/default_symbols.tfont"
+  system_font: "C:/Windows/Fonts/msyh.ttc"
+  enable_system_fallback: true
+  raster_fallback_em_px: 96
+  missing_chars_report_limit: 200
+
+noise_filter:
+  remove_dashed_boxes: true
+  remove_header_footer: true
+  header_footer_margin_mm: 18.0
+  light_fill_luma_threshold: 0.78
+  light_stroke_luma_threshold: 0.80
+  text_luma_threshold: 0.75
+  # Placeholder regex filter is available but OFF by default: bracketed
+  # form-field prompts such as "[此处填写...]" are legitimate content.
+  remove_placeholders: false
+  placeholder_patterns:
+    - "^\\[\\s*此处填写.*\\]$"
+    - "^\\[\\s*请填写.*\\]$"
+    - "^_{3,}$"
+    - "^…+$"
+  dashed_min_segment_count: 8
+  dashed_max_segment_length_mm: 3.0
+  min_polyline_length_mm: 0.3
+
+vector:
+  curve_flatness_mm: 0.1
+  hatch_fills: true
+  hatch_spacing_mm: 0.35
+  max_hatch_area_mm2: 60.0
+  min_hatch_area_mm2: 0.15
+  max_hatch_lines: 400
+  merge_collinear_segments: true
+
+images:
+  lineart_dark_threshold: 0.62
+  lineart_white_threshold: 0.92
+  lineart_bimodal_ratio: 0.72
+  lineart_max_colorfulness: 0.12
+  photo_hatch_spacing_mm: 0.9
+  photo_hatch_angles: [45.0, 135.0]
+  photo_dark_threshold: 0.72
+  photo_sample_step_mm: 0.5
+  min_polyline_length_mm: 0.6
+  max_image_polylines: 20000
+
+formula:
+  enabled: true
+  # Local high-resolution render of the original formula, then skeletonize.
+  render_dpi: 350
+  binary_threshold: 0.68
+  cluster_pad_mm: 2.0
+  merge_gap_mm: 5.0
+  same_line_merge_gap_mm: 30.0
+  include_ascii_radius_mm: 10.0
+  math_font_keywords:
+    - "Cambria Math"
+    - "CMMI"
+    - "CMSY"
+    - "CMEX"
+    - "STIX"
+    - "Symbol"
+    - "Euclid"
+    - "MT Extra"
+    - "Latin Modern Math"
+    - "XITS"
+    - "Asana"
+    - "TeX"
+  math_symbols: "∫∬∭∑∏√∞≤≥≠≈∂∇⊕⊗∈∀∃∅"
+  min_region_area_mm2: 3.0
+  min_polyline_length_mm: 0.5
+  simplify_tolerance_mm: 0.05
+  consume_vector_pad_mm: 1.0
+
+handwriting:
+  font_size_scale: 1.0
+  char_spacing_em: 0.06
+  cjk_char_spacing_em: 0.02
+  # 全局字距倍率：在字形原始 advance 之上整体放宽字距。小号（9–11pt）正文
+  # 用 1.15 可避免 0.45mm 中性笔模拟下汉字笔画粘连；若放宽后超过原 PDF
+  # span 宽度，引擎只回收“新增字距”，仍以原行宽为硬上限。
+  char_spacing_factor: 1.15
+  # CJK 汉字最小步进占 font_size_mm 的比例（0.85 = 至少 0.85 em），
+  # 防止 .gfont→.tfont 转换后 advance 偏窄（如 0.59 em）导致汉字挤在一起。
+  cjk_min_advance_ratio: 0.85
+  space_width_em: 0.35
+  min_advance_em: 0.18
+  # 0.0 = mechanical, 1.0 = full natural jitter.
+  jitter_strength: 0.35
+  jitter_seed: 20240601
+  fit_to_bbox: true
+  padding_mm: 0.35
+  baseline_clamp: true
+  max_scale: 1.0
+  line_spacing: 1.15
+
+paths:
+  dedupe_tolerance_mm: 0.08
+  linemerge_tolerance_mm: 0.15
+  simplify_tolerance_mm: 0.05
+  text_order: "reading"   # reading | shortest
+  vector_order: "shortest"
+  formula_order: "shortest"
+  image_order: "shortest"
+  svg_decimal_places: 3
+
+output:
+  export_svg: true
+  export_gcode: true
+  export_stats: true

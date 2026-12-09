@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-08T04:55:42+00:00",
+  "output": "default_symbols.tfont",
+  "font_name": "Default Symbols (YaHei centerline)",
+  "units_per_em": 1000,
+  "backend": "CNCDraw ttf_to_tfont(mode='centerline')",
+  "source_font": "C:\\WINDOWS\\Fonts\\msyh.ttc",
+  "source_face_index": 0,
+  "centerline_raster_px": 260,
+  "required_codepoints": 183,
+  "drawable_codepoints": 182,
+  "glyph_count": 183,
+  "ascii_printable_coverage": "95/95",
+  "chinese_punctuation_coverage": "42/42",
+  "math_symbol_coverage": "41/41",
+  "extra_symbol_coverage": "7/7",
+  "synthetic_chars": [
+    ".",
+    ":",
+    "·",
+    "•",
+    "…",
+    "："
+  ],
+  "alternate_sources_used": [],
+  "all_required_present": true,
+  "all_visible_drawable": true
+}

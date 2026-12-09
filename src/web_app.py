@@ -1,0 +1,7739 @@
+"""Lightweight local Chinese web workbench for the hybrid PDF plotter.
+
+FastAPI backend + one self-contained HTML page (inline CSS/JS, no CDN):
+
+* upload a PDF or load ``samples/demo_mixed_report.pdf``;
+* search / select among the 374 migrated ``.tfont`` handwriting fonts;
+* toggle dashed-box / light-fill / footer / placeholder filters;
+* tune natural jitter, page range and GRBL Z-axis parameters;
+* generate per-page G-code, SVG, paper / overlay / tool-path previews and the
+  interactive HTML replay, then inspect them in-page or download them;
+* import a screen-only custom background (image, or PDF page 1 rendered at
+  150 DPI), drag / zoom / fade it under the G-code preview for form alignment.
+  This layer is deliberately never read by the conversion or G-code code.
+
+Run with::
+
+    .venv\\Scripts\\python.exe run_web.py
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import math
+import mimetypes
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import fitz
+import yaml
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageOps, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
+
+from .calibration_card import build_calibration_card
+from .gcode_generator import GCodeGenerator
+from .gcode_previewer import GCodePreviewer, build_preview_index, simulate_gcode
+from .grbl_sender import (
+    FEED_OVERRIDE_BYTES,
+    MOCK_PORT,
+    GCodeOutOfBoundsError,
+    GrblCommandError,
+    GrblConnectionError,
+    GrblError,
+    GrblSender,
+    GrblStateError,
+    list_serial_ports,
+    recommended_port,
+)
+from .models import (
+    CONFIG_DIR,
+    ORIGIN_REFERENCES,
+    PAGE_ORIGINS,
+    MachineProfile,
+    PipelineConfig,
+    bbox_is_valid,
+    load_layers_json,
+    load_machine_profile,
+    load_pipeline_config,
+    normalize_origin_reference,
+    normalize_page_origin,
+)
+from .pdf_pipeline import convert_pdf
+from .text_editor_pipeline import TextEditorOptions, convert_text
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+WEB_OUTPUT = PROJECT_ROOT / "output" / "web"
+SAMPLE_PDF = PROJECT_ROOT / "samples" / "demo_mixed_report.pdf"
+FONT_DIR = PROJECT_ROOT / "fonts_tfont"
+INVENTORY_PATH = FONT_DIR / "font_inventory.json"
+# Persisted default machine profile.  Tests monkeypatch this path so the real
+# config/machine_profile.yaml is never polluted.
+MACHINE_PROFILE_PATH = CONFIG_DIR / "machine_profile.yaml"
+
+WEB_OUTPUT.mkdir(parents=True, exist_ok=True)
+
+# Custom background images are a *screen-only* alignment aid.  Nothing in this
+# block is ever imported by the PDF/text pipelines or the G-code generator.
+BACKGROUND_DIRNAME = "_backgrounds"
+BACKGROUND_MAX_BYTES = 30 * 1024 * 1024
+BACKGROUND_PDF_DPI = 150
+BACKGROUND_IMAGE_FORMATS = {"PNG", "JPEG", "WEBP", "BMP"}
+BACKGROUND_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".pdf"}
+BACKGROUND_FIT_MODES = {"contain", "width", "cover", "stretch", "custom"}
+BACKGROUND_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _background_dir() -> Path:
+    """Resolve dynamically so tests can safely monkeypatch ``WEB_OUTPUT``."""
+
+    return Path(WEB_OUTPUT) / BACKGROUND_DIRNAME
+
+
+def _background_state_path() -> Path:
+    return _background_dir() / "state.json"
+
+
+def _default_background_state() -> Dict[str, Any]:
+    return {
+        "enabled": False,
+        "bg_id": "",
+        "filename": "",
+        "stored_name": "",
+        "url": "",
+        "natural_width_px": 0,
+        "natural_height_px": 0,
+        "opacity": 0.55,
+        "offset_x_mm": 0.0,
+        "offset_y_mm": 0.0,
+        # ``scale`` is the legacy uniform multiplier; ``scale_x`` / ``scale_y``
+        # stretch the background independently along each axis.  They are
+        # relative to the baseline rendered size (paper width, aspect height).
+        "scale": 1.0,
+        "scale_x": 1.0,
+        "scale_y": 1.0,
+        "fit_mode": "width",
+    }
+
+
+_BACKGROUND_LOCK = threading.RLock()
+_BACKGROUND_STATE: Dict[str, Any] = _default_background_state()
+_BACKGROUND_LOADED_PATH: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Global device singleton + conversion-job registry
+# ---------------------------------------------------------------------------
+_sender = GrblSender()
+_JOB_REGISTRY: Dict[str, Dict[str, Any]] = {}
+_JOB_ORDER: List[str] = []
+_JOB_LOCK = threading.Lock()
+
+# Reverse-parsed live-trace payload cache.  Keyed by gcode mtime + the active
+# machine mapping so a page is only parsed once per 250 ms poll cycle.
+_LIVE_TRACE_CACHE: Dict[str, Dict[str, Any]] = {}
+_LIVE_TRACE_LOCK = threading.Lock()
+_LIVE_TRACE_CACHE_LIMIT = 16
+
+
+def _register_job(
+    job_name: str,
+    pages: Sequence[Dict[str, Any]],
+    *,
+    machine: Optional[MachineProfile] = None,
+    source_pdf: str = "",
+    kind: str = "",
+    pdf_path: Optional[Path] = None,
+    index_path: Optional[Path] = None,
+    config: Optional[PipelineConfig] = None,
+    manual_overlays: Optional[List[Dict[str, Any]]] = None,
+    element_overrides: Optional[Dict[int, Dict[str, Dict[str, Any]]]] = None,
+) -> None:
+    with _JOB_LOCK:
+        _JOB_REGISTRY[job_name] = {
+            "job": job_name,
+            "pages": list(pages),
+            "created": datetime.now().isoformat(timespec="seconds"),
+            "machine": _machine_profile_dict(machine) if machine is not None else None,
+            "source_pdf": str(source_pdf or ""),
+            "kind": str(kind or ""),
+            "pdf_path": str(pdf_path) if pdf_path else "",
+            "index_path": str(index_path) if index_path else "",
+            "config": config,
+            "manual_overlays": list(manual_overlays or []),
+            "element_overrides": dict(element_overrides or {}),
+        }
+        if job_name in _JOB_ORDER:
+            _JOB_ORDER.remove(job_name)
+        _JOB_ORDER.append(job_name)
+        while len(_JOB_ORDER) > 40:
+            oldest = _JOB_ORDER.pop(0)
+            _JOB_REGISTRY.pop(oldest, None)
+
+
+def _get_job(job_id: str) -> Optional[Dict[str, Any]]:
+    with _JOB_LOCK:
+        job = _JOB_REGISTRY.get(str(job_id))
+        if job is None:
+            return None
+        return {
+            "job": job["job"],
+            "created": job["created"],
+            "pages": list(job["pages"]),
+            "machine": dict(job["machine"]) if job.get("machine") else None,
+            "source_pdf": job.get("source_pdf", ""),
+            "kind": job.get("kind", ""),
+            "pdf_path": job.get("pdf_path", ""),
+            "index_path": job.get("index_path", ""),
+            "config": job.get("config"),
+            "manual_overlays": list(job.get("manual_overlays") or []),
+            "element_overrides": {
+                int(k): dict(v)
+                for k, v in (job.get("element_overrides") or {}).items()
+                if isinstance(v, dict)
+            },
+        }
+
+
+def _update_registered_job(
+    job_id: str, pages: Sequence[Dict[str, Any]], machine: MachineProfile
+) -> None:
+    """Replace a job's pages/machine after an in-place axis re-mapping."""
+
+    with _JOB_LOCK:
+        job = _JOB_REGISTRY.get(str(job_id))
+        if job is None:
+            return
+        job["pages"] = list(pages)
+        job["machine"] = _machine_profile_dict(machine)
+        job["updated"] = datetime.now().isoformat(timespec="seconds")
+
+
+# ---------------------------------------------------------------------------
+# Async conversion task registry
+# ---------------------------------------------------------------------------
+_TASK_REGISTRY: Dict[str, Dict[str, Any]] = {}
+_TASK_ORDER: List[str] = []
+_TASK_LOCK = threading.Lock()
+
+
+def _new_convert_task(job_id: str, total_pages: int) -> str:
+    task_id = uuid.uuid4().hex
+    with _TASK_LOCK:
+        _TASK_REGISTRY[task_id] = {
+            "task_id": task_id,
+            "job_id": job_id,
+            "status": "queued",
+            "percent": 0.0,
+            "current_page": 0,
+            "total_pages": int(total_pages),
+            "stage": "queued",
+            "message": "任务已排队，等待后台线程开始转换…",
+            "error": None,
+            "result": None,
+            "_started_at": time.monotonic(),
+        }
+        _TASK_ORDER.append(task_id)
+        while len(_TASK_ORDER) > 60:
+            oldest = _TASK_ORDER.pop(0)
+            _TASK_REGISTRY.pop(oldest, None)
+    return task_id
+
+
+def _update_convert_task(task_id: str, **fields: Any) -> None:
+    with _TASK_LOCK:
+        task = _TASK_REGISTRY.get(task_id)
+        if task is None:
+            return
+        if "percent" in fields:
+            value = max(0.0, min(100.0, float(fields["percent"])))
+            # Polling clients must never observe the bar moving backwards.
+            value = max(float(task.get("percent") or 0.0), value)
+            fields["percent"] = value
+        task.update(fields)
+
+
+def _snapshot_convert_task(task_id: str) -> Optional[Dict[str, Any]]:
+    with _TASK_LOCK:
+        task = _TASK_REGISTRY.get(task_id)
+        if task is None:
+            return None
+        snapshot = {key: value for key, value in task.items() if not key.startswith("_")}
+        snapshot["elapsed_sec"] = round(time.monotonic() - task["_started_at"], 3)
+    snapshot["percent"] = round(float(snapshot.get("percent") or 0.0), 4)
+    return snapshot
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Guarantee a safe pen lift + port close when the workbench exits."""
+
+    try:
+        yield
+    finally:
+        try:
+            _sender.shutdown()
+        except Exception:
+            pass
+
+
+app = FastAPI(
+    title="Hybrid PDF Plotter · 中文工作台",
+    version="4.0.0",
+    lifespan=_lifespan,
+)
+app.mount("/outputs", StaticFiles(directory=str(WEB_OUTPUT)), name="outputs")
+
+
+@app.middleware("http")
+async def _deny_background_output_alias(request: Request, call_next):
+    """Backgrounds have their own validated route; never expose state via /outputs."""
+
+    path = request.url.path
+    if path == "/outputs/_backgrounds" or path.startswith("/outputs/_backgrounds/"):
+        return JSONResponse({"detail": "背景文件不存在"}, status_code=404)
+    return await call_next(request)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _truthy(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return str(value).strip().lower() in {"1", "true", "yes", "on", "y"}
+
+
+def _is_positive_speed(value: Any) -> bool:
+    """Any finite number > 0 is valid; no upper or lower speed bound exists."""
+
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(number) and number > 0
+
+
+def _optional_float(data: Dict[str, Any], key: str) -> Optional[float]:
+    """Read an optional numeric field, treating null/blank as "not supplied"."""
+
+    if key not in data:
+        return None
+    value = data.get(key)
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400, detail=f"{key} 必须是有限正数（收到 {value!r}）"
+        ) from None
+
+
+def _parse_manual_overlays(value: Any) -> List[Dict[str, Any]]:
+    """Accept a JSON string or an already decoded list of fill-in overlays."""
+    if value in (None, "", "[]"):
+        return []
+    if isinstance(value, list):
+        data = value
+    else:
+        try:
+            data = json.loads(str(value))
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=400, detail="manual_overlays 必须是合法的 JSON 数组"
+            ) from None
+    if not isinstance(data, list):
+        raise HTTPException(status_code=400, detail="manual_overlays 必须是 JSON 数组")
+    overlays: List[Dict[str, Any]] = []
+    for index, item in enumerate(data):
+        if not isinstance(item, dict):
+            raise HTTPException(
+                status_code=400, detail=f"manual_overlays[{index}] 必须是对象"
+            )
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            overlay = {
+                "page": max(1, int(float(item.get("page", 1)))),
+                "x_mm": float(item.get("x_mm", 0.0)),
+                "y_mm": float(item.get("y_mm", 0.0)),
+                "text": text,
+                "font_size_mm": float(item.get("font_size_mm", 5.0) or 5.0),
+                "max_width_mm": float(item.get("max_width_mm", 120.0) or 120.0),
+            }
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=400,
+                detail=f"manual_overlays[{index}] 的 page/x_mm/y_mm/font_size_mm/max_width_mm 必须是数字",
+            ) from None
+        overlays.append(overlay)
+    return overlays
+
+
+def _machine_profile_dict(machine: MachineProfile) -> Dict[str, Any]:
+    return {
+        "name": machine.name,
+        "description": machine.description,
+        "bed_width_mm": machine.bed_width_mm,
+        "bed_height_mm": machine.bed_height_mm,
+        "safe_margin_mm": machine.safe_margin_mm,
+        "z_up": machine.z_up,
+        "z_down": machine.z_down,
+        "z_speed": machine.z_speed,
+        "feed_rate": machine.feed_rate,
+        "rapid_rate": machine.rapid_rate,
+        "dwell_down_sec": machine.dwell_down_sec,
+        "dwell_up_sec": machine.dwell_up_sec,
+        "page_origin": machine.page_origin,
+        "origin_reference": machine.origin_reference,
+        "flip_x": bool(machine.flip_x),
+        "flip_y": bool(machine.flip_y),
+        "swap_xy": bool(machine.swap_xy),
+        "offset_x_mm": machine.offset_x_mm,
+        "offset_y_mm": machine.offset_y_mm,
+        "content_scale": round(float(machine.content_scale), 4),
+        "strict_limits": machine.strict_limits,
+        "decimal_places": machine.decimal_places,
+        "include_dwell": machine.include_dwell,
+        "include_header_comments": machine.include_header_comments,
+        "park_at_origin": machine.park_at_origin,
+        "axis_status": machine.axis_status,
+    }
+
+
+def save_machine_profile(
+    machine: MachineProfile, path: Optional[Path] = None
+) -> Path:
+    """Persist the current machine parameters back to ``machine_profile.yaml``."""
+    target = Path(path) if path else MACHINE_PROFILE_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data: Dict[str, Any] = {}
+    if target.is_file():
+        try:
+            loaded = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+    data["name"] = machine.name
+    data["description"] = machine.description
+    data["travel"] = {
+        **(data.get("travel") or {}),
+        "bed_width_mm": float(machine.bed_width_mm),
+        "bed_height_mm": float(machine.bed_height_mm),
+        "safe_margin_mm": float(machine.safe_margin_mm),
+    }
+    data["z_axis"] = {
+        **(data.get("z_axis") or {}),
+        "z_up": float(machine.z_up),
+        "z_down": float(machine.z_down),
+        "z_speed": float(machine.z_speed),
+    }
+    data["motion"] = {
+        **(data.get("motion") or {}),
+        "feed_rate": float(machine.feed_rate),
+        "rapid_rate": float(machine.rapid_rate),
+        "dwell_down_sec": float(machine.dwell_down_sec),
+        "dwell_up_sec": float(machine.dwell_up_sec),
+    }
+    data["coordinate"] = {
+        **(data.get("coordinate") or {}),
+        "page_origin": machine.page_origin,
+        "origin_reference": machine.origin_reference,
+        "flip_x": bool(machine.flip_x),
+        "flip_y": bool(machine.flip_y),
+        "swap_xy": bool(machine.swap_xy),
+        "offset_x_mm": float(machine.offset_x_mm),
+        "offset_y_mm": float(machine.offset_y_mm),
+        "content_scale": float(machine.content_scale),
+    }
+    data["limits"] = {
+        **(data.get("limits") or {}),
+        "strict": bool(machine.strict_limits),
+    }
+    data["gcode"] = {
+        **(data.get("gcode") or {}),
+        "decimal_places": int(machine.decimal_places),
+        "include_dwell": bool(machine.include_dwell),
+        "include_header_comments": bool(machine.include_header_comments),
+        "park_at_origin": bool(machine.park_at_origin),
+    }
+    target.write_text(
+        yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    return target
+
+
+def _parse_pages(value: Optional[str]) -> Optional[List[int]]:
+    if not value or not str(value).strip():
+        return None
+    pages: List[int] = []
+    for token in str(value).replace(" ", "").split(","):
+        if not token:
+            continue
+        if "-" in token:
+            start, end = token.split("-", 1)
+            a, b = int(start), int(end)
+            if b < a:
+                a, b = b, a
+            pages.extend(range(a, b + 1))
+        else:
+            pages.append(int(token))
+    return sorted(set(pages)) or None
+
+
+def _font_catalog() -> List[Dict[str, Any]]:
+    """Load the migration inventory, recommended fonts first."""
+    if not INVENTORY_PATH.is_file():
+        return []
+    inventory = json.loads(INVENTORY_PATH.read_text(encoding="utf-8"))
+    details = {
+        item.get("file"): item for item in inventory.get("fonts", []) if isinstance(item, dict)
+    }
+    ordered: List[str] = []
+    for item in inventory.get("recommended_top10_details", []) or []:
+        name = item.get("file")
+        if name and name not in ordered:
+            ordered.append(name)
+    remaining = sorted(
+        (name for name in details if name not in ordered),
+        key=lambda name: (-float(details[name].get("score", 0.0)), name.casefold()),
+    )
+    ordered.extend(remaining)
+
+    catalog: List[Dict[str, Any]] = []
+    for rank, name in enumerate(ordered, start=1):
+        info = details.get(name, {})
+        catalog.append(
+            {
+                "file": name,
+                "name": Path(name).stem,
+                "rank": rank,
+                "glyph_count": int(info.get("glyph_count", 0)),
+                "cjk_common_count": int(info.get("cjk_common_count", 0)),
+                "ascii_coverage": int(info.get("ascii_coverage", 0)),
+                "ascii_total": int(info.get("ascii_total", 62)),
+                "symbol_coverage": int(info.get("symbol_coverage", 0)),
+                "symbol_total": int(info.get("symbol_total", 30)),
+                "score": float(info.get("score", 0.0)),
+                "size_kb": round(float(info.get("tfont_bytes", 0)) / 1024.0, 1),
+            }
+        )
+    return catalog
+
+
+def _resolve_font(value: str) -> Optional[Path]:
+    if not value:
+        return None
+    candidate = Path(value).expanduser()
+    if candidate.is_file():
+        return candidate.resolve()
+    wanted = value if value.lower().endswith(".tfont") else value + ".tfont"
+    exact = FONT_DIR / wanted
+    if exact.is_file():
+        return exact
+    value_cf = value.casefold()
+    matches = sorted(
+        (path for path in FONT_DIR.glob("*.tfont") if value_cf in path.name.casefold()),
+        key=lambda path: (len(path.name), path.name.casefold()),
+    )
+    if matches:
+        return matches[0]
+    return None
+
+
+def _job_dir(prefix: str = "job") -> Path:
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    job = f"{prefix}_{stamp}_{uuid.uuid4().hex[:6]}"
+    path = WEB_OUTPUT / job
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _file_url(job: str, path: Path) -> str:
+    return f"/outputs/{job}/{path.name}"
+
+
+# ---------------------------------------------------------------------------
+# Custom background state (screen-only; never consumed by the converters)
+# ---------------------------------------------------------------------------
+def _background_truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on", "y"}
+
+
+def _background_finite_float(value: Any, field: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{field} 必须是有限数字") from None
+    if not math.isfinite(number):
+        raise HTTPException(status_code=400, detail=f"{field} 必须是有限数字")
+    return number
+
+
+def _sanitize_background_state(raw: Any) -> Dict[str, Any]:
+    state = _default_background_state()
+    if not isinstance(raw, dict):
+        return state
+    stored_name = str(raw.get("stored_name") or "").strip()
+    if (
+        not BACKGROUND_SAFE_NAME.fullmatch(stored_name)
+        or stored_name in {"state.json", "state.json.tmp"}
+        or stored_name.endswith(".tmp")
+    ):
+        return state
+    if not (_background_dir() / stored_name).is_file():
+        return state
+    state["stored_name"] = stored_name
+    state["enabled"] = _background_truthy(raw.get("enabled", False))
+    state["bg_id"] = str(raw.get("bg_id") or uuid.uuid4().hex)
+    state["filename"] = Path(str(raw.get("filename") or stored_name)).name
+    state["url"] = f"/files/_backgrounds/{stored_name}"
+    try:
+        width = int(raw.get("natural_width_px", 0))
+        height = int(raw.get("natural_height_px", 0))
+    except (TypeError, ValueError):
+        width = height = 0
+    if width <= 0 or height <= 0:
+        return _default_background_state()
+    state["natural_width_px"] = width
+    state["natural_height_px"] = height
+    try:
+        opacity = float(raw.get("opacity", 0.55))
+    except (TypeError, ValueError):
+        opacity = 0.55
+    state["opacity"] = min(1.0, max(0.0, opacity)) if math.isfinite(opacity) else 0.55
+    for key in ("offset_x_mm", "offset_y_mm"):
+        try:
+            value = float(raw.get(key, 0.0))
+        except (TypeError, ValueError):
+            value = 0.0
+        state[key] = value if math.isfinite(value) else 0.0
+    try:
+        scale = float(raw.get("scale", 1.0))
+    except (TypeError, ValueError):
+        scale = 1.0
+    if not (math.isfinite(scale) and scale > 0.0):
+        scale = 1.0
+
+    def _axis_scale(key: str) -> float:
+        """Read one axis multiplier, falling back to legacy ``scale``."""
+
+        if key not in raw:
+            return scale
+        try:
+            value = float(raw.get(key))
+        except (TypeError, ValueError):
+            return scale
+        return value if math.isfinite(value) and value > 0.0 else scale
+
+    state["scale_x"] = _axis_scale("scale_x")
+    state["scale_y"] = _axis_scale("scale_y")
+    # state.json written before the independent-axis upgrade has no
+    # ``scale_x``/``scale_y``: both axes then inherit the legacy ``scale``.
+    if "scale" not in raw and "scale_x" in raw:
+        scale = state["scale_x"]
+    state["scale"] = scale
+    fit_mode = str(raw.get("fit_mode") or "width").strip().lower()
+    state["fit_mode"] = fit_mode if fit_mode in BACKGROUND_FIT_MODES else "width"
+    return state
+
+
+def _ensure_background_state_loaded_locked() -> None:
+    """Load ``state.json`` once per output directory; restore after restart."""
+
+    global _BACKGROUND_STATE, _BACKGROUND_LOADED_PATH
+    path = _background_state_path()
+    path_key = str(path.resolve())
+    if _BACKGROUND_LOADED_PATH == path_key:
+        return
+    state = _default_background_state()
+    if path.is_file():
+        try:
+            state = _sanitize_background_state(
+                json.loads(path.read_text(encoding="utf-8"))
+            )
+        except Exception:
+            state = _default_background_state()
+    _BACKGROUND_STATE = state
+    _BACKGROUND_LOADED_PATH = path_key
+
+
+def _persist_background_state_locked() -> None:
+    path = _background_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(
+            json.dumps(
+                _BACKGROUND_STATE,
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+                allow_nan=False,
+            ),
+            encoding="utf-8",
+        )
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _public_background_state_locked() -> Dict[str, Any]:
+    state = dict(_BACKGROUND_STATE)
+    stored_name = state.get("stored_name") or ""
+    has_background = bool(stored_name) and (_background_dir() / stored_name).is_file()
+    if not has_background:
+        state["enabled"] = False
+    return {"has_background": has_background, **state}
+
+
+def _remove_stored_background_locked(stored_name: str) -> None:
+    if not stored_name or not BACKGROUND_SAFE_NAME.fullmatch(stored_name):
+        return
+    target = (_background_dir() / stored_name).resolve()
+    try:
+        target.relative_to(_background_dir().resolve())
+    except ValueError:
+        return
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _decode_background_upload(data: bytes, suffix: str) -> Tuple[bytes, int, int]:
+    """Return normalized PNG bytes plus natural pixel dimensions.
+
+    Raster uploads are validated with Pillow and normalized to PNG.  PDFs use
+    only page 1, rendered at exactly 150 DPI into a PNG raster.
+    """
+
+    if suffix == ".pdf":
+        try:
+            doc = fitz.open(stream=data, filetype="pdf")
+            try:
+                if len(doc) < 1:
+                    raise ValueError("PDF 没有可用页面")
+                page = doc.load_page(0)
+                matrix = fitz.Matrix(
+                    BACKGROUND_PDF_DPI / 72.0, BACKGROUND_PDF_DPI / 72.0
+                )
+                pix = page.get_pixmap(matrix=matrix, alpha=False, colorspace=fitz.csRGB)
+                if pix.width <= 0 or pix.height <= 0:
+                    raise ValueError("PDF 首页渲染尺寸无效")
+                png = pix.tobytes("png")
+                return png, int(pix.width), int(pix.height)
+            finally:
+                doc.close()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise ValueError(f"PDF 无法渲染为背景图: {exc}") from exc
+
+    try:
+        with Image.open(io.BytesIO(data)) as probe:
+            probe.verify()
+        with Image.open(io.BytesIO(data)) as image:
+            actual_format = (image.format or "").upper()
+            if actual_format not in BACKGROUND_IMAGE_FORMATS:
+                raise ValueError(f"不支持的图片格式: {actual_format or '未知'}")
+            image = ImageOps.exif_transpose(image)
+            width, height = image.size
+            if width <= 0 or height <= 0:
+                raise ValueError("图片像素尺寸无效")
+            if width * height > 80_000_000:
+                raise ValueError("图片像素过大（上限 8000 万像素）")
+            rgba = image.convert("RGBA")
+            output = io.BytesIO()
+            rgba.save(output, format="PNG")
+            return output.getvalue(), int(width), int(height)
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise ValueError(f"无效的背景图片: {exc}") from exc
+
+
+def _pdf_page_count(pdf_path: Path) -> int:
+    """Best-effort page count so the queued status already knows 1/N."""
+
+    try:
+        doc = fitz.open(str(pdf_path))
+        try:
+            return len(doc)
+        finally:
+            doc.close()
+    except Exception:
+        return 0
+
+
+def _public_pages(job: str, pages: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return pages
+
+
+def _run_convert_job(
+    job_dir: Path,
+    pdf_path: Path,
+    config: PipelineConfig,
+    machine: MachineProfile,
+    pages: Optional[Sequence[int]],
+    convert_progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    preview_progress: Optional[
+        Callable[[int, int, int, str], None]
+    ] = None,
+    manual_overlays: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    # When preview rendering shares the same progress bar, reserve 0-70% for
+    # the PDF conversion and 70-100% for the per-page previews.  Without a
+    # preview callback the conversion alone owns the whole 0-100% track.
+    convert_range: Tuple[float, float] = (0.0, 70.0) if preview_progress else (0.0, 100.0)
+    results = convert_pdf(
+        pdf_path,
+        job_dir,
+        config,
+        machine,
+        pages=pages,
+        progress_callback=convert_progress,
+        progress_range=convert_range,
+        manual_overlays=manual_overlays,
+    )
+    previewer = GCodePreviewer(machine)
+    payload_pages: List[Dict[str, Any]] = []
+    registry_pages: List[Dict[str, Any]] = []
+    index_pages: List[Dict[str, Any]] = []
+    total_results = max(1, len(results))
+    for result_index, result in enumerate(results):
+        if preview_progress is not None:
+            preview_progress(result_index, total_results, result.page_number, "start")
+        stem = f"page_{result.page_number:02d}"
+        sim, paths = previewer.preview_file(
+            result.gcode_path,
+            job_dir,
+            pdf_path=pdf_path,
+            pdf_page=result.page_number,
+            stem=stem,
+            write_overlay=True,
+            write_html=True,
+            write_stats=True,
+        )
+        registry_pages.append(
+            {
+                "page": int(result.page_number),
+                "label": stem,
+                "gcode_path": str(result.gcode_path),
+                "stats_path": str(result.stats_path) if result.stats_path else "",
+                "layers_path": str(result.layers_path) if result.layers_path else "",
+                "elements_path": str(result.stats.get("elements_path") or ""),
+                "width_mm": round(float(result.width_mm), 4),
+                "height_mm": round(float(result.height_mm), 4),
+                "bounds": dict(sim.metrics.get("bounds_xy", {})),
+                "ink_bounds": dict(sim.metrics.get("ink_bounds", {})),
+                "estimated_sec": float(sim.metrics.get("estimated_time_sec", 0.0)),
+            }
+        )
+        payload_pages.append(
+            {
+                "page": result.page_number,
+                "width_mm": result.width_mm,
+                "height_mm": result.height_mm,
+                "stats": sim.metrics,
+                "generator_stats": result.stats,
+                "files": {
+                    "paper": _file_url(job_dir.name, paths["paper"]),
+                    "overlay": _file_url(job_dir.name, paths["overlay"]),
+                    "toolpath": _file_url(job_dir.name, paths["toolpath"]),
+                    "html": _file_url(job_dir.name, paths["html"]),
+                    "gcode": _file_url(job_dir.name, result.gcode_path),
+                    "svg": _file_url(job_dir.name, result.svg_path) if result.svg_path else "",
+                    "stats": _file_url(job_dir.name, paths.get("stats", result.stats_path)),
+                },
+            }
+        )
+        index_pages.append({"page": result.page_number, "stats": sim.metrics})
+        if preview_progress is not None:
+            preview_progress(result_index, total_results, result.page_number, "done")
+    index_path = build_preview_index(
+        job_dir,
+        index_pages,
+        source_pdf=str(pdf_path),
+        title=f"Hybrid PDF Plotter · {pdf_path.name} · M3 写前预览总览",
+    )
+    _register_job(
+        job_dir.name,
+        registry_pages,
+        machine=machine,
+        source_pdf=str(pdf_path),
+        kind="pdf",
+        pdf_path=pdf_path,
+        index_path=index_path,
+        config=config,
+        manual_overlays=manual_overlays,
+    )
+    return {
+        "ok": True,
+        "job": job_dir.name,
+        "pages": payload_pages,
+        "index_url": _file_url(job_dir.name, index_path),
+        "source_pdf": pdf_path.name,
+        "machine": machine.to_dict(),
+    }
+
+
+def _validated_page_origin(value: Optional[str]) -> Optional[str]:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return normalize_page_origin(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _validated_origin_reference(value: Optional[str]) -> Optional[str]:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return normalize_origin_reference(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _validate_convert_options(
+    pages: str,
+    z_up: float,
+    z_down: float,
+    z_speed: float,
+    feed_rate: float,
+    rapid_rate: Optional[float] = None,
+) -> Optional[List[int]]:
+    """Validate the conversion form shared by the sync and async endpoints.
+
+    Speeds are only required to be finite positive numbers.  There is no
+    upper limit, no lower limit and no relationship enforced between
+    ``rapid_rate`` and ``feed_rate`` (``rapid_rate < feed_rate`` is legal).
+    """
+
+    try:
+        page_numbers = _parse_pages(pages)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="页码范围格式错误，请使用 1,2 或 1-3")
+    if page_numbers and any(number < 1 for number in page_numbers):
+        raise HTTPException(status_code=400, detail="页码必须从 1 开始")
+    if not _is_positive_speed(z_speed) or not _is_positive_speed(feed_rate):
+        raise HTTPException(status_code=400, detail="Z 速度与绘制进给必须为有限正数")
+    if rapid_rate is not None and not _is_positive_speed(rapid_rate):
+        raise HTTPException(status_code=400, detail="空跑速度必须为有限正数")
+    if abs(float(z_down) - float(z_up)) < 1e-9:
+        raise HTTPException(status_code=400, detail="z_up 与 z_down 不能相同")
+    return page_numbers
+
+
+def _build_convert_form(
+    *,
+    remove_dashed: str,
+    remove_light: str,
+    remove_footer: str,
+    remove_placeholders: str,
+    jitter: float,
+    char_spacing: float,
+    cjk_min_advance: float,
+    font: str,
+    z_up: float,
+    z_down: float,
+    z_speed: float,
+    feed_rate: float,
+    dwell_down_sec: float,
+    rapid_rate: Optional[float] = None,
+    flip_x: Optional[bool] = None,
+    flip_y: Optional[bool] = None,
+    swap_xy: Optional[bool] = None,
+    page_origin: Optional[str] = None,
+    origin_reference: Optional[str] = None,
+    content_scale: Optional[float] = None,
+) -> Tuple[PipelineConfig, MachineProfile, str]:
+    """Build the per-request config/machine pair for both convert endpoints."""
+
+    config = load_pipeline_config()
+    machine = load_machine_profile()
+    config.noise_filter.remove_dashed_boxes = _truthy(remove_dashed, True)
+    config.noise_filter.remove_header_footer = _truthy(remove_footer, True)
+    config.noise_filter.remove_placeholders = _truthy(remove_placeholders, False)
+    if not _truthy(remove_light, True):
+        config.noise_filter.light_fill_luma_threshold = 1.01
+        config.noise_filter.light_stroke_luma_threshold = 1.01
+    config.handwriting.jitter_strength = max(0.0, min(1.0, float(jitter)))
+    config.handwriting.char_spacing_factor = max(0.25, min(3.0, float(char_spacing)))
+    config.handwriting.cjk_min_advance_ratio = max(0.0, min(2.0, float(cjk_min_advance)))
+    selected_font = _resolve_font(font)
+    if selected_font is not None:
+        config.fonts.primary_font = str(selected_font)
+
+    machine.z_up = float(z_up)
+    machine.z_down = float(z_down)
+    machine.z_speed = float(z_speed)
+    machine.feed_rate = float(feed_rate)
+    # rapid_rate is optional for backwards compatibility.  When supplied it is
+    # preserved verbatim -- no clamp and no "rapid_rate >= feed_rate" rewrite.
+    if rapid_rate is not None:
+        machine.rapid_rate = float(rapid_rate)
+    machine.dwell_down_sec = max(0.0, float(dwell_down_sec))
+    machine.dwell_up_sec = min(
+        machine.dwell_up_sec, machine.dwell_down_sec or machine.dwell_up_sec
+    )
+    machine.flip_x = bool(flip_x) if flip_x is not None else machine.flip_x
+    machine.flip_y = bool(flip_y) if flip_y is not None else machine.flip_y
+    machine.swap_xy = bool(swap_xy) if swap_xy is not None else machine.swap_xy
+    if page_origin is not None and str(page_origin).strip() != "":
+        machine.page_origin = normalize_page_origin(page_origin)
+    if origin_reference is not None and str(origin_reference).strip() != "":
+        machine.origin_reference = normalize_origin_reference(origin_reference)
+    if content_scale is not None:
+        sc = float(content_scale)
+        if not math.isfinite(sc) or sc <= 0.0:
+            raise HTTPException(status_code=400, detail="等比例缩放倍率必须为有限正数")
+        machine.content_scale = sc
+    return config, machine, Path(config.fonts.primary_font).name
+
+
+def _run_convert_task(
+    task_id: str,
+    job_dir: Path,
+    pdf_path: Path,
+    config: PipelineConfig,
+    machine: MachineProfile,
+    pages: Optional[Sequence[int]],
+    font_name: str,
+    manual_overlays: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Background thread: PDF conversion 0-70%, previews 70-100%."""
+
+    try:
+        _update_convert_task(
+            task_id,
+            status="running",
+            stage="init",
+            message="后台转换已启动，正在加载 PDF 与字库…",
+        )
+
+        def on_convert(event: Dict[str, Any]) -> None:
+            _update_convert_task(
+                task_id,
+                status="running",
+                percent=float(event.get("percent", 0.0)),
+                current_page=int(event.get("current_page", 0)),
+                total_pages=int(event.get("total_pages", 0)),
+                stage=str(event.get("stage", "")),
+                message=str(event.get("message", "")),
+            )
+
+        def on_preview(
+            result_index: int, total: int, page_number: int, phase: str
+        ) -> None:
+            total = max(1, int(total))
+            finished = result_index + (1 if phase == "done" else 0)
+            percent = 70.0 + 30.0 * finished / total
+            if phase == "done" and finished >= total:
+                # Reserve the last 0.1% for the preview index + task finalisation.
+                percent = 99.9
+            if phase == "start":
+                message = (
+                    f"第 {result_index + 1}/{total} 页 · "
+                    "正在渲染 G-code 纸面与叠合预览…"
+                )
+            else:
+                message = f"第 {result_index + 1}/{total} 页 · G-code 预览渲染完成"
+            _update_convert_task(
+                task_id,
+                status="running",
+                percent=percent,
+                current_page=result_index + 1,
+                total_pages=total,
+                stage="preview",
+                message=message,
+                page_number=page_number,
+            )
+
+        result = _run_convert_job(
+            job_dir,
+            pdf_path,
+            config,
+            machine,
+            pages,
+            convert_progress=on_convert,
+            preview_progress=on_preview,
+            manual_overlays=manual_overlays,
+        )
+        result["font"] = font_name
+        page_total = len(result.get("pages") or [])
+        _update_convert_task(
+            task_id,
+            status="done",
+            percent=100.0,
+            current_page=page_total,
+            total_pages=page_total,
+            stage="done",
+            message=f"转换完成：共 {page_total} 页，预览已就绪。",
+            result=result,
+            error=None,
+        )
+    except Exception as exc:  # pragma: no cover - surfaced through the status API
+        shutil.rmtree(job_dir, ignore_errors=True)
+        _update_convert_task(
+            task_id,
+            status="error",
+            stage="error",
+            message=f"转换失败：{exc}",
+            error=str(exc),
+        )
+
+
+# ---------------------------------------------------------------------------
+# API routes
+# ---------------------------------------------------------------------------
+@app.get("/", response_class=HTMLResponse)
+async def index() -> HTMLResponse:
+    return HTMLResponse(_WEB_HTML)
+
+
+@app.get("/api/health")
+async def health() -> Dict[str, Any]:
+    return {"ok": True, "service": "hybrid-pdf-plotter", "version": "4.0.0"}
+
+
+@app.get("/api/fonts")
+async def api_fonts() -> Dict[str, Any]:
+    fonts = _font_catalog()
+    return {
+        "total": len(fonts),
+        "default": fonts[0]["file"] if fonts else "",
+        "fonts": fonts,
+    }
+
+
+# ---------------------------------------------------------------------------
+# M6: custom background REST API (visual reference only, never G-code input)
+# ---------------------------------------------------------------------------
+@app.get("/api/background")
+async def api_background_get() -> JSONResponse:
+    with _BACKGROUND_LOCK:
+        _ensure_background_state_loaded_locked()
+        payload = _public_background_state_locked()
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/background/upload")
+async def api_background_upload(
+    file: Optional[UploadFile] = File(default=None),
+) -> JSONResponse:
+    if file is None:
+        raise HTTPException(status_code=400, detail="请选择要导入的背景图片或 PDF")
+    filename = Path(str(file.filename or "")).name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in BACKGROUND_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 PNG / JPG / JPEG / WEBP / BMP / PDF 背景文件",
+        )
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="背景文件为空")
+    if len(data) > BACKGROUND_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="背景文件超过 30 MB 限制")
+    try:
+        png_bytes, natural_width, natural_height = await run_in_threadpool(
+            _decode_background_upload, data, suffix
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    background_dir = _background_dir()
+    background_dir.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid.uuid4().hex}.png"
+    stored_path = background_dir / stored_name
+    try:
+        stored_path.write_bytes(png_bytes)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"背景文件保存失败: {exc}") from exc
+
+    with _BACKGROUND_LOCK:
+        _ensure_background_state_loaded_locked()
+        previous = dict(_BACKGROUND_STATE)
+        new_state = {
+            "enabled": True,
+            "bg_id": uuid.uuid4().hex,
+            "filename": filename or "background.png",
+            "stored_name": stored_name,
+            "url": f"/files/_backgrounds/{stored_name}",
+            "natural_width_px": int(natural_width),
+            "natural_height_px": int(natural_height),
+            "opacity": 0.55,
+            "offset_x_mm": 0.0,
+            "offset_y_mm": 0.0,
+            # scale=1 means exactly the current paper width; offsets are
+            # measured from the paper centre, so 0/0 is centred.
+            "scale": 1.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "fit_mode": "width",
+        }
+        _BACKGROUND_STATE.clear()
+        _BACKGROUND_STATE.update(new_state)
+        try:
+            _persist_background_state_locked()
+        except Exception as exc:
+            _BACKGROUND_STATE.clear()
+            _BACKGROUND_STATE.update(previous)
+            _remove_stored_background_locked(stored_name)
+            raise HTTPException(
+                status_code=500, detail=f"背景状态保存失败: {exc}"
+            ) from exc
+        old_stored = previous.get("stored_name") or ""
+        if old_stored and old_stored != stored_name:
+            _remove_stored_background_locked(str(old_stored))
+        payload = _public_background_state_locked()
+    return JSONResponse(
+        {"ok": True, "background": payload}, headers={"Cache-Control": "no-store"}
+    )
+
+
+@app.post("/api/background/transform")
+async def api_background_transform(request: Request) -> JSONResponse:
+    try:
+        data = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象") from None
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+
+    with _BACKGROUND_LOCK:
+        _ensure_background_state_loaded_locked()
+        if not _public_background_state_locked()["has_background"]:
+            raise HTTPException(status_code=404, detail="当前没有自定义背景")
+        # Validate everything first, then commit atomically so a malformed
+        # request can never half-apply a transform.
+        changes: Dict[str, Any] = {}
+        if "enabled" in data:
+            changes["enabled"] = _background_truthy(data.get("enabled"))
+        if "opacity" in data:
+            opacity = _background_finite_float(data.get("opacity"), "opacity")
+            if opacity < 0.0 or opacity > 1.0:
+                raise HTTPException(status_code=400, detail="opacity 必须在 0.0 到 1.0 之间")
+            changes["opacity"] = opacity
+        for key in ("offset_x_mm", "offset_y_mm"):
+            if key in data:
+                changes[key] = _background_finite_float(data.get(key), key)
+        has_scale_x = "scale_x" in data
+        has_scale_y = "scale_y" in data
+        if has_scale_x or has_scale_y:
+            # Independent per-axis stretch.  No arbitrary upper bound: only
+            # finite positive numbers are accepted.
+            requested: Dict[str, float] = {}
+            if has_scale_x:
+                scale_x = _background_finite_float(data.get("scale_x"), "scale_x")
+                if scale_x <= 0.0:
+                    raise HTTPException(
+                        status_code=400, detail="scale_x 必须为有限正数"
+                    )
+                requested["scale_x"] = scale_x
+            if has_scale_y:
+                scale_y = _background_finite_float(data.get("scale_y"), "scale_y")
+                if scale_y <= 0.0:
+                    raise HTTPException(
+                        status_code=400, detail="scale_y 必须为有限正数"
+                    )
+                requested["scale_y"] = scale_y
+            changes.update(requested)
+            # Legacy mirror: ``scale`` always tracks ``scale_x``.
+            if has_scale_x:
+                changes["scale"] = requested["scale_x"]
+        elif "scale" in data:
+            # Backward compatible path: the old uniform ``scale`` updates the
+            # compatibility field and both independent axes.
+            scale = _background_finite_float(data.get("scale"), "scale")
+            if scale <= 0.0:
+                raise HTTPException(status_code=400, detail="scale 必须为有限正数")
+            changes["scale"] = scale
+            changes["scale_x"] = scale
+            changes["scale_y"] = scale
+        if "fit_mode" in data:
+            fit_mode = str(data.get("fit_mode") or "").strip().lower()
+            if fit_mode not in BACKGROUND_FIT_MODES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="fit_mode 必须是 contain / width / cover / stretch / custom",
+                )
+            changes["fit_mode"] = fit_mode
+        _BACKGROUND_STATE.update(changes)
+        try:
+            _persist_background_state_locked()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"背景状态保存失败: {exc}"
+            ) from exc
+        payload = _public_background_state_locked()
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/background")
+async def api_background_delete() -> JSONResponse:
+    with _BACKGROUND_LOCK:
+        _ensure_background_state_loaded_locked()
+        stored_name = str(_BACKGROUND_STATE.get("stored_name") or "")
+        _BACKGROUND_STATE.clear()
+        _BACKGROUND_STATE.update(_default_background_state())
+        try:
+            _persist_background_state_locked()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"背景状态保存失败: {exc}"
+            ) from exc
+        _remove_stored_background_locked(stored_name)
+        payload = _public_background_state_locked()
+    return JSONResponse(
+        {"ok": True, "deleted": True, "background": payload},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/files/_backgrounds/{stored_name}")
+async def api_background_file(stored_name: str) -> FileResponse:
+    """Serve one stored background with strict basename + containment checks."""
+
+    if (
+        not BACKGROUND_SAFE_NAME.fullmatch(stored_name)
+        or stored_name in {"state.json", "state.json.tmp"}
+        or stored_name.endswith(".tmp")
+    ):
+        raise HTTPException(status_code=404, detail="背景文件不存在")
+    base = _background_dir().resolve()
+    target = (base / stored_name).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="背景文件不存在") from None
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="背景文件不存在")
+    media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    return FileResponse(
+        target,
+        media_type=media_type,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.post("/api/convert")
+async def api_convert(
+    pdf: Optional[UploadFile] = File(default=None),
+    sample: str = Form(default="false"),
+    font: str = Form(default=""),
+    pages: str = Form(default=""),
+    remove_dashed: str = Form(default="true"),
+    remove_light: str = Form(default="true"),
+    remove_footer: str = Form(default="true"),
+    remove_placeholders: str = Form(default="false"),
+    jitter: float = Form(default=0.35),
+    char_spacing: float = Form(default=1.15),
+    cjk_min_advance: float = Form(default=0.85),
+    z_up: float = Form(default=0.0),
+    z_down: float = Form(default=2.0),
+    z_speed: float = Form(default=5000.0),
+    feed_rate: float = Form(default=3000.0),
+    rapid_rate: Optional[float] = Form(default=None),
+    dwell_down_sec: float = Form(default=0.06),
+    flip_x: Optional[bool] = Form(default=None),
+    flip_y: Optional[bool] = Form(default=None),
+    swap_xy: Optional[bool] = Form(default=None),
+    page_origin: Optional[str] = Form(default=None),
+    origin_reference: Optional[str] = Form(default=None),
+    content_scale: Optional[float] = Form(default=None),
+    manual_overlays: str = Form(default=""),
+) -> JSONResponse:
+    use_sample = _truthy(sample)
+    if pdf is None and not use_sample:
+        raise HTTPException(status_code=400, detail="请上传 PDF，或勾选使用内置示例 PDF")
+    if not use_sample and pdf is not None and not (pdf.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="仅支持 .pdf 文件")
+
+    page_numbers = _validate_convert_options(
+        pages, z_up, z_down, z_speed, feed_rate, rapid_rate
+    )
+    page_origin = _validated_page_origin(page_origin)
+    origin_reference = _validated_origin_reference(origin_reference)
+    overlays = _parse_manual_overlays(manual_overlays)
+
+    job_dir = _job_dir("job")
+    try:
+        if use_sample:
+            if not SAMPLE_PDF.is_file():
+                raise HTTPException(status_code=404, detail="内置示例 PDF 不存在")
+            pdf_path = SAMPLE_PDF
+        else:
+            assert pdf is not None
+            pdf_path = job_dir / "input.pdf"
+            data = await pdf.read()
+            if not data:
+                raise HTTPException(status_code=400, detail="上传的 PDF 为空")
+            if len(data) > 80 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="PDF 超过 80 MB 限制")
+            pdf_path.write_bytes(data)
+
+        config, machine, font_name = _build_convert_form(
+            remove_dashed=remove_dashed,
+            remove_light=remove_light,
+            remove_footer=remove_footer,
+            remove_placeholders=remove_placeholders,
+            jitter=jitter,
+            char_spacing=char_spacing,
+            cjk_min_advance=cjk_min_advance,
+            font=font,
+            z_up=z_up,
+            z_down=z_down,
+            z_speed=z_speed,
+            feed_rate=feed_rate,
+            rapid_rate=rapid_rate,
+            dwell_down_sec=dwell_down_sec,
+            flip_x=flip_x,
+            flip_y=flip_y,
+            swap_xy=swap_xy,
+            page_origin=page_origin,
+            origin_reference=origin_reference,
+            content_scale=content_scale,
+        )
+
+        result = await run_in_threadpool(
+            _run_convert_job,
+            job_dir,
+            pdf_path,
+            config,
+            machine,
+            page_numbers,
+            None,
+            None,
+            overlays,
+        )
+        result["font"] = font_name
+        return JSONResponse(result)
+    except HTTPException:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+    except Exception as exc:  # pragma: no cover - surfaced to the UI
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"转换失败: {exc}") from exc
+
+
+@app.post("/api/convert_async")
+async def api_convert_async(
+    pdf: Optional[UploadFile] = File(default=None),
+    sample: str = Form(default="false"),
+    font: str = Form(default=""),
+    pages: str = Form(default=""),
+    remove_dashed: str = Form(default="true"),
+    remove_light: str = Form(default="true"),
+    remove_footer: str = Form(default="true"),
+    remove_placeholders: str = Form(default="false"),
+    jitter: float = Form(default=0.35),
+    char_spacing: float = Form(default=1.15),
+    cjk_min_advance: float = Form(default=0.85),
+    z_up: float = Form(default=0.0),
+    z_down: float = Form(default=2.0),
+    z_speed: float = Form(default=5000.0),
+    feed_rate: float = Form(default=3000.0),
+    rapid_rate: Optional[float] = Form(default=None),
+    dwell_down_sec: float = Form(default=0.06),
+    flip_x: Optional[bool] = Form(default=None),
+    flip_y: Optional[bool] = Form(default=None),
+    swap_xy: Optional[bool] = Form(default=None),
+    page_origin: Optional[str] = Form(default=None),
+    origin_reference: Optional[str] = Form(default=None),
+    content_scale: Optional[float] = Form(default=None),
+    manual_overlays: str = Form(default=""),
+) -> JSONResponse:
+    """Queue the exact same conversion as ``POST /api/convert`` in a thread.
+
+    The synchronous endpoint above is untouched; this one returns immediately
+    with a ``task_id`` that ``GET /api/convert_status/{task_id}`` can poll.
+    """
+
+    use_sample = _truthy(sample)
+    if pdf is None and not use_sample:
+        raise HTTPException(status_code=400, detail="请上传 PDF，或勾选使用内置示例 PDF")
+    if not use_sample and pdf is not None and not (pdf.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="仅支持 .pdf 文件")
+
+    page_numbers = _validate_convert_options(
+        pages, z_up, z_down, z_speed, feed_rate, rapid_rate
+    )
+    page_origin = _validated_page_origin(page_origin)
+    origin_reference = _validated_origin_reference(origin_reference)
+    overlays = _parse_manual_overlays(manual_overlays)
+
+    job_dir = _job_dir("job")
+    try:
+        if use_sample:
+            if not SAMPLE_PDF.is_file():
+                raise HTTPException(status_code=404, detail="内置示例 PDF 不存在")
+            pdf_path = SAMPLE_PDF
+        else:
+            assert pdf is not None
+            pdf_path = job_dir / "input.pdf"
+            data = await pdf.read()
+            if not data:
+                raise HTTPException(status_code=400, detail="上传的 PDF 为空")
+            if len(data) > 80 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="PDF 超过 80 MB 限制")
+            pdf_path.write_bytes(data)
+
+        config, machine, font_name = _build_convert_form(
+            remove_dashed=remove_dashed,
+            remove_light=remove_light,
+            remove_footer=remove_footer,
+            remove_placeholders=remove_placeholders,
+            jitter=jitter,
+            char_spacing=char_spacing,
+            cjk_min_advance=cjk_min_advance,
+            font=font,
+            z_up=z_up,
+            z_down=z_down,
+            z_speed=z_speed,
+            feed_rate=feed_rate,
+            rapid_rate=rapid_rate,
+            dwell_down_sec=dwell_down_sec,
+            flip_x=flip_x,
+            flip_y=flip_y,
+            swap_xy=swap_xy,
+            page_origin=page_origin,
+            origin_reference=origin_reference,
+            content_scale=content_scale,
+        )
+
+        task_id = _new_convert_task(
+            job_dir.name,
+            len(page_numbers) if page_numbers else _pdf_page_count(pdf_path),
+        )
+        thread = threading.Thread(
+            target=_run_convert_task,
+            args=(
+                task_id,
+                job_dir,
+                pdf_path,
+                config,
+                machine,
+                page_numbers,
+                font_name,
+                overlays,
+            ),
+            name=f"convert-{task_id[:8]}",
+            daemon=True,
+        )
+        thread.start()
+        return JSONResponse(
+            {"task_id": task_id, "job_id": job_dir.name, "status": "queued"}
+        )
+    except HTTPException:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+    except Exception as exc:  # pragma: no cover - surfaced through the status API
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"转换任务创建失败: {exc}") from exc
+
+
+@app.get("/api/convert_status/{task_id}")
+async def api_convert_status(task_id: str) -> JSONResponse:
+    """Return live progress for an async conversion task."""
+
+    snapshot = _snapshot_convert_task(task_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="转换任务不存在或已过期")
+    return JSONResponse(snapshot)
+
+
+@app.post("/api/calibrate")
+async def api_calibrate(
+    z_up: float = Form(default=0.0),
+    z_down: float = Form(default=2.0),
+    z_speed: float = Form(default=5000.0),
+    feed_rate: float = Form(default=3000.0),
+    rapid_rate: Optional[float] = Form(default=None),
+    dwell_down_sec: float = Form(default=0.06),
+    flip_x: Optional[bool] = Form(default=None),
+    flip_y: Optional[bool] = Form(default=None),
+    swap_xy: Optional[bool] = Form(default=None),
+    page_origin: Optional[str] = Form(default=None),
+    origin_reference: Optional[str] = Form(default=None),
+    content_scale: Optional[float] = Form(default=None),
+) -> JSONResponse:
+    if abs(float(z_down) - float(z_up)) < 1e-9:
+        raise HTTPException(status_code=400, detail="z_up 与 z_down 不能相同")
+    if not _is_positive_speed(z_speed) or not _is_positive_speed(feed_rate):
+        raise HTTPException(status_code=400, detail="Z 速度与绘制进给必须为有限正数")
+    if rapid_rate is not None and not _is_positive_speed(rapid_rate):
+        raise HTTPException(status_code=400, detail="空跑速度必须为有限正数")
+    job_dir = _job_dir("calibration")
+    machine = load_machine_profile()
+    machine.z_up = float(z_up)
+    machine.z_down = float(z_down)
+    machine.z_speed = float(z_speed)
+    machine.feed_rate = float(feed_rate)
+    if rapid_rate is not None:
+        machine.rapid_rate = float(rapid_rate)
+    machine.dwell_down_sec = max(0.0, float(dwell_down_sec))
+    if flip_x is not None:
+        machine.flip_x = bool(flip_x)
+    if flip_y is not None:
+        machine.flip_y = bool(flip_y)
+    if swap_xy is not None:
+        machine.swap_xy = bool(swap_xy)
+    if page_origin is not None and str(page_origin).strip() != "":
+        try:
+            machine.page_origin = normalize_page_origin(page_origin)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if origin_reference is not None and str(origin_reference).strip() != "":
+        try:
+            machine.origin_reference = normalize_origin_reference(origin_reference)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if content_scale is not None:
+        sc = float(content_scale)
+        if not math.isfinite(sc) or sc <= 0.0:
+            raise HTTPException(status_code=400, detail="等比例缩放倍率必须为有限正数")
+        machine.content_scale = sc
+    try:
+        result = await run_in_threadpool(build_calibration_card, machine, job_dir)
+        _register_job(
+            job_dir.name,
+            [
+                {
+                    "page": 1,
+                    "label": "calibration_card",
+                    "gcode_path": str(result.gcode_path),
+                    "stats_path": str(result.stats_path),
+                    "layers_path": str(result.layers_path) if result.layers_path else "",
+                    "width_mm": round(float(result.simulation.page_width_mm), 4),
+                    "height_mm": round(float(result.simulation.page_height_mm), 4),
+                    "bounds": dict(result.simulation.metrics.get("bounds_xy", {})),
+                    "ink_bounds": dict(result.simulation.metrics.get("ink_bounds", {})),
+                    "estimated_sec": float(
+                        result.simulation.metrics.get("estimated_time_sec", 0.0)
+                    ),
+                }
+            ],
+            machine=machine,
+            source_pdf="calibration card",
+            kind="calibration",
+            index_path=job_dir / "index.html",
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "job": job_dir.name,
+                "metrics": result.simulation.metrics,
+                "files": {
+                    "gcode": _file_url(job_dir.name, result.gcode_path),
+                    "paper": _file_url(job_dir.name, result.paper_png),
+                    "toolpath": _file_url(job_dir.name, result.toolpath_png),
+                    "html": _file_url(job_dir.name, result.html_path),
+                    "stats": _file_url(job_dir.name, result.stats_path),
+                },
+            }
+        )
+    except Exception as exc:  # pragma: no cover
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"校准卡生成失败: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Milestone 8: instant page-space re-mapping (origin / flips / swap)
+# ---------------------------------------------------------------------------
+def _machine_from_state(state: Optional[Dict[str, Any]]) -> MachineProfile:
+    """Rebuild a :class:`MachineProfile` from a registry snapshot."""
+
+    machine = MachineProfile()
+    if not isinstance(state, dict):
+        return machine
+    for field_name in machine.__dataclass_fields__:  # type: ignore[attr-defined]
+        if field_name in {"page_origin", "origin_reference", "origin_box"} or field_name not in state:
+            continue
+        value = state[field_name]
+        current = getattr(machine, field_name)
+        try:
+            if isinstance(current, bool):
+                value = bool(value)
+            elif isinstance(current, float):
+                value = float(value)
+            elif isinstance(current, int):
+                value = int(value)
+            elif isinstance(current, str):
+                value = str(value)
+        except (TypeError, ValueError):
+            continue
+        setattr(machine, field_name, value)
+    origin = state.get("page_origin")
+    if origin:
+        machine.page_origin = normalize_page_origin(origin)
+    origin_ref = state.get("origin_reference")
+    if origin_ref:
+        machine.origin_reference = normalize_origin_reference(origin_ref)
+    return machine
+
+
+def _apply_remap_payload(machine: MachineProfile, data: Dict[str, Any]) -> MachineProfile:
+    """Overlay the request's axes (and optional speed/Z knobs) on ``machine``."""
+
+    axes = _axes_payload(data)
+    if axes.get("page_origin"):
+        try:
+            machine.page_origin = normalize_page_origin(axes["page_origin"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if axes.get("origin_reference"):
+        try:
+            machine.origin_reference = normalize_origin_reference(
+                axes["origin_reference"]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    machine.origin_box = None
+    for key in ("flip_x", "flip_y", "swap_xy"):
+        if axes.get(key) is not None:
+            setattr(machine, key, bool(axes[key]))
+
+    for key in (
+        "z_up",
+        "z_down",
+        "z_speed",
+        "feed_rate",
+        "rapid_rate",
+        "dwell_down_sec",
+        "dwell_up_sec",
+        "offset_x_mm",
+        "offset_y_mm",
+        "content_scale",
+    ):
+        value = _optional_float(data, key)
+        if value is not None:
+            if key == "content_scale" and (not math.isfinite(value) or value <= 0.0):
+                raise HTTPException(status_code=400, detail="等比例缩放倍率必须为有限正数")
+            setattr(machine, key, value)
+
+    if abs(float(machine.z_down) - float(machine.z_up)) < 1e-9:
+        raise HTTPException(status_code=400, detail="z_up 与 z_down 不能相同")
+    if not (
+        _is_positive_speed(machine.z_speed)
+        and _is_positive_speed(machine.feed_rate)
+        and _is_positive_speed(machine.rapid_rate)
+    ):
+        raise HTTPException(status_code=400, detail="Z 速度、绘制进给与空跑速度必须为有限正数")
+    return machine
+
+
+def _job_directory(job_id: str) -> Path:
+    """Resolve ``output/web/<job_id>`` while refusing path traversal."""
+
+    root = Path(WEB_OUTPUT).resolve()
+    candidate = (root / str(job_id)).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="非法任务 ID") from None
+    if not candidate.is_dir():
+        raise HTTPException(status_code=404, detail=f"任务输出目录不存在：{job_id}")
+    return candidate
+
+
+def _versioned_url(job: str, path: Path, stamp: int) -> str:
+    return f"{_file_url(job, path)}?v={stamp}"
+
+
+def _merge_page_stats(
+    stats_path: Path,
+    generator_stats: Dict[str, Any],
+    *,
+    layers_path: str,
+) -> None:
+    """Refresh geometry keys in an existing page stats JSON, keep pipeline info."""
+
+    existing: Dict[str, Any] = {}
+    if stats_path.is_file():
+        try:
+            loaded = json.loads(stats_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except Exception:
+            existing = {}
+    existing.update(generator_stats)
+    existing["layers_path"] = str(layers_path)
+    stats_path.parent.mkdir(parents=True, exist_ok=True)
+    stats_path.write_text(
+        json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def _remap_job_pages(
+    job_id: str,
+    job: Dict[str, Any],
+    machine: MachineProfile,
+) -> Dict[str, Any]:
+    """Regenerate every page's G-code + previews from cached page polylines."""
+
+    job_dir = _job_directory(job_id)
+    stamp = int(time.time() * 1000)
+    pages = list(job.get("pages") or [])
+    if not pages:
+        raise HTTPException(status_code=400, detail="该任务没有可重映射的页面")
+
+    source_pdf_name = str(job.get("source_pdf") or "")
+    pdf_path = Path(str(job.get("pdf_path"))) if job.get("pdf_path") else None
+    if pdf_path is not None and not pdf_path.is_file():
+        pdf_path = None
+    kind = str(job.get("kind") or "")
+    generator = GCodeGenerator(machine)
+    previewer = GCodePreviewer(machine)
+
+    registry_pages: List[Dict[str, Any]] = []
+    payload_pages: List[Dict[str, Any]] = []
+    index_pages: List[Dict[str, Any]] = []
+
+    for page in pages:
+        number = int(page.get("page", 1))
+        label = str(page.get("label") or f"page_{number:02d}")
+        layers_path = str(page.get("layers_path") or "").strip()
+        if not layers_path:
+            legacy_path = job_dir / f"{label}_layers.json"
+            layers_path = str(legacy_path) if legacy_path.is_file() else ""
+        if not layers_path or not Path(layers_path).is_file():
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"第 {number} 页缺少页面折线缓存（{label}_layers.json），"
+                    "无法即时重映射；请重新生成该任务。"
+                ),
+            )
+        layers = load_layers_json(layers_path)
+
+        gcode_path = Path(
+            str(page.get("gcode_path") or (job_dir / f"{label}.gcode"))
+        )
+        stats_path = Path(
+            str(page.get("stats_path") or (job_dir / f"{label}_stats.json"))
+        )
+        previous_stats: Dict[str, Any] = {}
+        if stats_path.is_file():
+            try:
+                loaded = json.loads(stats_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    previous_stats = loaded
+            except Exception:
+                previous_stats = {}
+        used_fonts = previous_stats.get("fonts_used")
+        generator_stats = generator.generate(
+            layers,
+            gcode_path,
+            source_pdf=source_pdf_name,
+            page_number=number,
+            used_fonts=list(used_fonts) if isinstance(used_fonts, list) else None,
+        )
+        _merge_page_stats(stats_path, generator_stats, layers_path=layers_path)
+
+        width_mm = float(page.get("width_mm") or 210.0)
+        height_mm = float(page.get("height_mm") or 297.0)
+        sim, paths = previewer.preview_file(
+            gcode_path,
+            job_dir,
+            pdf_path=pdf_path if kind == "pdf" else None,
+            pdf_page=number if kind == "pdf" else None,
+            stem=label,
+            page_width_mm=width_mm,
+            page_height_mm=height_mm,
+            write_overlay=True,
+            write_html=True,
+            write_stats=True,
+        )
+
+        new_page = {
+            "page": number,
+            "label": label,
+            "gcode_path": str(gcode_path),
+            "stats_path": str(stats_path),
+            "layers_path": layers_path,
+            "elements_path": str(page.get("elements_path") or ""),
+            "width_mm": round(width_mm, 4),
+            "height_mm": round(height_mm, 4),
+            "bounds": dict(sim.metrics.get("bounds_xy", {})),
+            "ink_bounds": dict(sim.metrics.get("ink_bounds", {})),
+            "estimated_sec": float(sim.metrics.get("estimated_time_sec", 0.0)),
+        }
+        registry_pages.append(new_page)
+
+        svg_path = job_dir / f"{label}.svg"
+        payload_pages.append(
+            {
+                "page": number,
+                "width_mm": new_page["width_mm"],
+                "height_mm": new_page["height_mm"],
+                "stats": sim.metrics,
+                "generator_stats": generator_stats,
+                "files": {
+                    "paper": _versioned_url(job_id, paths["paper"], stamp),
+                    "overlay": _versioned_url(job_id, paths["overlay"], stamp),
+                    "toolpath": _versioned_url(job_id, paths["toolpath"], stamp),
+                    "html": _versioned_url(job_id, paths["html"], stamp),
+                    "gcode": _versioned_url(job_id, gcode_path, stamp),
+                    "svg": _versioned_url(job_id, svg_path, stamp)
+                    if svg_path.is_file()
+                    else "",
+                    "stats": _versioned_url(job_id, paths.get("stats", stats_path), stamp),
+                },
+            }
+        )
+        index_pages.append({"page": number, "label": label, "stats": sim.metrics})
+
+    index_path = build_preview_index(
+        job_dir,
+        index_pages,
+        source_pdf=source_pdf_name,
+        title=f"Hybrid PDF Plotter · {job_id} · 重新映射后预览",
+    )
+    _update_registered_job(job_id, registry_pages, machine)
+    return {
+        "ok": True,
+        "job": job_id,
+        "pages": payload_pages,
+        "index_url": _versioned_url(job_id, index_path, stamp),
+        "machine": _machine_profile_dict(machine),
+        "axis_status": machine.axis_status,
+        "page_origin": machine.page_origin,
+        "origin_reference": machine.origin_reference,
+        "flip_x": bool(machine.flip_x),
+        "flip_y": bool(machine.flip_y),
+        "swap_xy": bool(machine.swap_xy),
+        "version": stamp,
+        "message": (
+            f"刀路已按新轴向即时重映射：{machine.axis_status}，"
+            "G-code 与全部预览图已刷新。"
+        ),
+    }
+
+
+@app.post("/api/job/remap_axes")
+async def api_job_remap_axes(request: Request) -> JSONResponse:
+    """Re-map an existing job without re-parsing the PDF / formulas / images.
+
+    Body: ``job_id``, ``page_origin``, ``origin_reference``, ``flip_x``,
+    ``flip_y``, ``swap_xy`` and optionally ``z_up`` / ``z_down`` / ``z_speed`` /
+    ``feed_rate`` / ``rapid_rate`` / ``dwell_down_sec``.
+    """
+
+    data = await _request_payload(request)
+    job_id = str(data.get("job_id") or "").strip()
+    if not job_id:
+        raise HTTPException(status_code=400, detail="job_id 不能为空")
+    job = _get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在或已过期：{job_id}")
+    if _sender.status.value == "RUNNING":
+        raise HTTPException(
+            status_code=409,
+            detail="作业正在运行，禁止中途重映射刀路；请先暂停或急停",
+        )
+    machine = _apply_remap_payload(_machine_from_state(job.get("machine")), data)
+    try:
+        result = await run_in_threadpool(_remap_job_pages, job_id, job, machine)
+    except HTTPException:
+        raise
+    except Exception as exc:  # pragma: no cover - defensive
+        raise HTTPException(status_code=500, detail=f"刀路重映射失败: {exc}") from exc
+    return JSONResponse(result)
+
+
+def _read_page_elements(job_dir: Path, page_number: int) -> Dict[str, Any]:
+    elements_path = job_dir / f"page_{int(page_number):02d}_elements.json"
+    if not elements_path.is_file():
+        return {"page": int(page_number), "elements": []}
+    try:
+        loaded = json.loads(elements_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            return loaded
+    except Exception:
+        pass
+    return {"page": int(page_number), "elements": []}
+
+
+def _update_job_page_elements(
+    job_id: str,
+    job: Dict[str, Any],
+    page_number: int,
+    overrides: Dict[str, Dict[str, Any]],
+    machine: MachineProfile,
+) -> Dict[str, Any]:
+    """Re-render one PDF page with updated per-element selection & font sizes."""
+
+    if str(job.get("kind") or "") != "pdf":
+        raise HTTPException(status_code=400, detail="仅 PDF 转换任务支持逐元素编辑")
+    pdf_path = Path(str(job.get("pdf_path") or ""))
+    if not pdf_path.is_file():
+        raise HTTPException(status_code=404, detail="源 PDF 文件不存在，无法重新编辑元素")
+
+    job_dir = _job_directory(job_id)
+    pages = list(job.get("pages") or [])
+    page_idx = next(
+        (i for i, item in enumerate(pages) if int(item.get("page", -1)) == page_number),
+        -1,
+    )
+    if page_idx < 0:
+        raise HTTPException(status_code=404, detail=f"任务 {job_id} 中不存在第 {page_number} 页")
+
+    config = job.get("config")
+    if not isinstance(config, PipelineConfig):
+        config = load_pipeline_config()
+    manual_overlays = list(job.get("manual_overlays") or [])
+
+    all_overrides = dict(job.get("element_overrides") or {})
+    cleaned_overrides: Dict[str, Dict[str, Any]] = {}
+    for eid, spec in (overrides or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        entry: Dict[str, Any] = {}
+        if "enabled" in spec:
+            entry["enabled"] = bool(spec["enabled"])
+        if spec.get("font_size_mm") not in (None, ""):
+            val = float(spec["font_size_mm"])
+            if not (math.isfinite(val) and val > 0):
+                raise HTTPException(status_code=400, detail=f"元素 {eid} 的字号必须为正数")
+            entry["font_size_mm"] = val
+        if spec.get("scale") not in (None, ""):
+            sc = float(spec["scale"])
+            if not (math.isfinite(sc) and sc > 0):
+                raise HTTPException(status_code=400, detail=f"元素 {eid} 的缩放倍率必须为正数")
+            entry["scale"] = sc
+        if "text" in spec and spec["text"] is not None:
+            entry["text"] = str(spec["text"])
+        if spec.get("dx_mm") not in (None, ""):
+            entry["dx_mm"] = float(spec["dx_mm"])
+        if spec.get("dy_mm") not in (None, ""):
+            entry["dy_mm"] = float(spec["dy_mm"])
+        if entry:
+            cleaned_overrides[str(eid)] = entry
+    all_overrides[int(page_number)] = cleaned_overrides
+
+    results = convert_pdf(
+        pdf_path,
+        job_dir,
+        config,
+        machine,
+        pages=[int(page_number)],
+        manual_overlays=manual_overlays,
+        element_overrides=all_overrides,
+    )
+    if not results:
+        raise HTTPException(status_code=500, detail="单页元素重算未生成页面结果")
+    result = results[0]
+
+    stamp = int(time.time() * 1000)
+    stem = f"page_{result.page_number:02d}"
+    previewer = GCodePreviewer(machine)
+    sim, paths = previewer.preview_file(
+        result.gcode_path,
+        job_dir,
+        pdf_path=pdf_path,
+        pdf_page=result.page_number,
+        stem=stem,
+        write_overlay=True,
+        write_html=True,
+        write_stats=True,
+    )
+
+    updated_reg_page = {
+        "page": int(result.page_number),
+        "label": stem,
+        "gcode_path": str(result.gcode_path),
+        "stats_path": str(result.stats_path) if result.stats_path else "",
+        "layers_path": str(result.layers_path) if result.layers_path else "",
+        "elements_path": str(result.stats.get("elements_path") or ""),
+        "width_mm": round(float(result.width_mm), 4),
+        "height_mm": round(float(result.height_mm), 4),
+        "bounds": dict(sim.metrics.get("bounds_xy", {})),
+        "ink_bounds": dict(sim.metrics.get("ink_bounds", {})),
+        "estimated_sec": float(sim.metrics.get("estimated_time_sec", 0.0)),
+    }
+    pages[page_idx] = updated_reg_page
+
+    with _JOB_LOCK:
+        stored = _JOB_REGISTRY.get(str(job_id))
+        if stored is not None:
+            stored["pages"] = list(pages)
+            stored["machine"] = _machine_profile_dict(machine)
+            stored["element_overrides"] = all_overrides
+            stored["updated"] = datetime.now().isoformat(timespec="seconds")
+
+    index_pages: List[Dict[str, Any]] = []
+    for item in pages:
+        pno = int(item.get("page", 1))
+        lbl = str(item.get("label") or f"page_{pno:02d}")
+        if pno == int(page_number):
+            p_stats = sim.metrics
+        else:
+            sim_json = job_dir / f"{lbl}_sim_stats.json"
+            p_stats = {}
+            if sim_json.is_file():
+                try:
+                    p_stats = json.loads(sim_json.read_text(encoding="utf-8")).get("metrics", {})
+                except Exception:
+                    p_stats = {}
+        index_pages.append({"page": pno, "label": lbl, "stats": p_stats})
+    index_path = build_preview_index(
+        job_dir,
+        index_pages,
+        source_pdf=str(job.get("source_pdf") or pdf_path.name),
+        title=f"Hybrid PDF Plotter · {job_id} · 元素编辑后预览",
+    )
+
+    page_payload = {
+        "page": int(result.page_number),
+        "width_mm": result.width_mm,
+        "height_mm": result.height_mm,
+        "stats": sim.metrics,
+        "generator_stats": result.stats,
+        "files": {
+            "paper": _versioned_url(job_id, paths["paper"], stamp),
+            "overlay": _versioned_url(job_id, paths["overlay"], stamp),
+            "toolpath": _versioned_url(job_id, paths["toolpath"], stamp),
+            "html": _versioned_url(job_id, paths["html"], stamp),
+            "gcode": _versioned_url(job_id, result.gcode_path, stamp),
+            "svg": _versioned_url(job_id, result.svg_path, stamp)
+            if result.svg_path
+            else "",
+            "stats": _versioned_url(job_id, paths.get("stats", result.stats_path), stamp),
+        },
+    }
+    elements_doc = _read_page_elements(job_dir, page_number)
+    return {
+        "ok": True,
+        "job": job_id,
+        "page": int(page_number),
+        "page_data": page_payload,
+        "elements": elements_doc.get("elements", []),
+        "index_url": _versioned_url(job_id, index_path, stamp),
+        "version": stamp,
+        "message": f"第 {page_number} 页元素修改已生效，SVG / G-code 与预览已刷新。",
+    }
+
+
+@app.get("/api/job/{job_id}/elements")
+async def api_job_elements(job_id: str, page: int = 1) -> JSONResponse:
+    """Return all editable elements (text / formula / vector / image) for a PDF page."""
+
+    job = _get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在或已过期：{job_id}")
+    job_dir = _job_directory(job_id)
+    doc = _read_page_elements(job_dir, int(page))
+    return JSONResponse(
+        {
+            "ok": True,
+            "job": job_id,
+            "kind": job.get("kind", ""),
+            "page": int(page),
+            "width_mm": doc.get("width_mm"),
+            "height_mm": doc.get("height_mm"),
+            "elements": doc.get("elements", []),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/job/update_elements")
+async def api_job_update_elements(request: Request) -> JSONResponse:
+    """Apply per-element enable/disable and individual font-size edits on one PDF page."""
+
+    data = await _request_payload(request)
+    job_id = str(data.get("job_id") or "").strip()
+    if not job_id:
+        raise HTTPException(status_code=400, detail="job_id 不能为空")
+    job = _get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在或已过期：{job_id}")
+    if _sender.status.value == "RUNNING":
+        raise HTTPException(status_code=409, detail="作业正在运行，请先暂停或急停后再编辑元素")
+    try:
+        page_number = int(data.get("page", 1))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="page 必须是页码整数") from None
+    overrides = data.get("overrides")
+    if overrides is None:
+        overrides = {}
+    if not isinstance(overrides, dict):
+        raise HTTPException(status_code=400, detail="overrides 必须是字典对象")
+    machine = _apply_remap_payload(_machine_from_state(job.get("machine")), data)
+    try:
+        result = await run_in_threadpool(
+            _update_job_page_elements, job_id, job, page_number, overrides, machine
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:  # pragma: no cover
+        raise HTTPException(status_code=500, detail=f"元素编辑重算失败: {exc}") from exc
+    return JSONResponse(result)
+
+
+# ---------------------------------------------------------------------------
+# Milestone 5: persistent machine profile + manual text editor
+# ---------------------------------------------------------------------------
+@app.get("/api/machine_profile")
+async def api_machine_profile_get() -> Dict[str, Any]:
+    machine = MachineProfile.load(MACHINE_PROFILE_PATH)
+    return {
+        "ok": True,
+        "profile": _machine_profile_dict(machine),
+        "path": str(MACHINE_PROFILE_PATH),
+    }
+
+
+@app.post("/api/machine_profile")
+async def api_machine_profile_post(request: Request) -> Dict[str, Any]:
+    """Persist Z-axis / speed / flip settings as the new default profile.
+
+    After the YAML write the live :data:`_sender` is refreshed as well (Z axis,
+    speeds and axis mapping), so the machine settings panel is always the
+    single source of truth.  A ``RUNNING`` job is never re-mapped mid-page;
+    the file is still saved in that case.
+    """
+
+    data = await _request_payload(request)
+    machine = _machine_from_payload(data, MACHINE_PROFILE_PATH)
+    try:
+        saved = await run_in_threadpool(save_machine_profile, machine, MACHINE_PROFILE_PATH)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"机器参数保存失败: {exc}") from exc
+
+    live_synced = False
+    live_state: Optional[Dict[str, Any]] = None
+    if _sender.status.value != "RUNNING":
+        try:
+            live_state = await run_in_threadpool(_sender.sync_machine_profile, machine)
+            live_synced = True
+        except Exception:
+            live_synced = False
+
+    if live_synced:
+        sync_text = (
+            " 已实时同步到当前连接（点动/生成立即使用新轴向）。"
+            if _sender.connected
+            else " 已同步到发送器，连接后点动/生成即使用新轴向。"
+        )
+    else:
+        sync_text = " 当前作业运行中，轴向映射将在停止后生效。"
+
+    return {
+        "ok": True,
+        "message": "已保存为默认机器参数，重启后依然生效。" + sync_text,
+        "path": str(saved),
+        "profile": _machine_profile_dict(machine),
+        "live_synced": live_synced,
+        "axes": (live_state or {}).get("axes") or {
+            "flip_x": bool(machine.flip_x),
+            "flip_y": bool(machine.flip_y),
+            "swap_xy": bool(machine.swap_xy),
+            "page_origin": machine.page_origin,
+            "origin_reference": machine.origin_reference,
+            "label": machine.axis_status,
+        },
+    }
+
+
+def _run_text_task(
+    task_id: str,
+    job_dir: Path,
+    options: TextEditorOptions,
+    config: PipelineConfig,
+    machine: MachineProfile,
+) -> None:
+    """Background thread for ``POST /api/text_convert_async``."""
+    try:
+        _update_convert_task(
+            task_id,
+            status="running",
+            stage="init",
+            message="后台文字排版已启动，正在加载 .tfont 字库…",
+        )
+
+        def on_progress(event: Dict[str, Any]) -> None:
+            _update_convert_task(
+                task_id,
+                status="running",
+                percent=float(event.get("percent", 0.0)),
+                current_page=int(event.get("current_page", 0)),
+                total_pages=int(event.get("total_pages", 0)),
+                page_number=int(event.get("page_number", 0)),
+                stage=str(event.get("stage", "")),
+                message=str(event.get("message", "")),
+            )
+
+        results = convert_text(
+            output_dir=job_dir,
+            pipeline_config=config,
+            machine_profile=machine,
+            options=options,
+            render_previews=True,
+            progress_callback=on_progress,
+        )
+        pages: List[Dict[str, Any]] = []
+        registry_pages: List[Dict[str, Any]] = []
+        for result in results:
+            stats = result.stats
+            preview_files = stats.get("preview_files", {})
+            metrics = stats.get("preview_metrics", {})
+            files = {
+                "paper": _file_url(job_dir.name, Path(preview_files["paper"]))
+                if "paper" in preview_files
+                else "",
+                "overlay": _file_url(job_dir.name, Path(preview_files["overlay"]))
+                if "overlay" in preview_files
+                else "",
+                "toolpath": _file_url(job_dir.name, Path(preview_files["toolpath"]))
+                if "toolpath" in preview_files
+                else "",
+                "html": _file_url(job_dir.name, Path(preview_files["html"]))
+                if "html" in preview_files
+                else "",
+                "stats": _file_url(job_dir.name, Path(preview_files["stats"]))
+                if "stats" in preview_files
+                else _file_url(job_dir.name, result.stats_path),
+                "gcode": _file_url(job_dir.name, result.gcode_path),
+                "svg": _file_url(job_dir.name, result.svg_path)
+                if result.svg_path
+                else "",
+            }
+            pages.append(
+                {
+                    "page": result.page_number,
+                    "width_mm": result.width_mm,
+                    "height_mm": result.height_mm,
+                    "stats": metrics or stats,
+                    "generator_stats": stats,
+                    "files": files,
+                }
+            )
+            registry_pages.append(
+                {
+                    "page": int(result.page_number),
+                    "label": f"page_{result.page_number:02d}",
+                    "gcode_path": str(result.gcode_path),
+                    "stats_path": str(result.stats_path) if result.stats_path else "",
+                    "layers_path": str(result.layers_path) if result.layers_path else "",
+                    "width_mm": round(float(result.width_mm), 4),
+                    "height_mm": round(float(result.height_mm), 4),
+                    "bounds": dict((metrics or {}).get("bounds_xy", {})),
+                    "ink_bounds": dict((metrics or {}).get("ink_bounds", {})),
+                    "estimated_sec": float(
+                        (metrics or {}).get("estimated_time_sec", 0.0)
+                    ),
+                }
+            )
+        _register_job(
+            job_dir.name,
+            registry_pages,
+            machine=machine,
+            source_pdf="manual text editor",
+            kind="text",
+            index_path=job_dir / "index.html",
+        )
+        index_path = job_dir / "index.html"
+        payload = {
+            "ok": True,
+            "job": job_dir.name,
+            "pages": pages,
+            "index_url": _file_url(job_dir.name, index_path),
+            "source_pdf": "manual text editor",
+            "font": Path(options.font_path).name if options.font_path else "",
+            "machine": machine.to_dict(),
+            "axis_status": machine.axis_status,
+        }
+        _update_convert_task(
+            task_id,
+            status="done",
+            percent=100.0,
+            current_page=len(pages),
+            total_pages=len(pages),
+            stage="done",
+            message=f"文字排版完成：共 {len(pages)} 页，预览已就绪。",
+            result=payload,
+            error=None,
+        )
+    except Exception as exc:  # pragma: no cover - surfaced through status API
+        shutil.rmtree(job_dir, ignore_errors=True)
+        _update_convert_task(
+            task_id,
+            status="error",
+            stage="error",
+            message=f"文字排版失败：{exc}",
+            error=str(exc),
+        )
+
+
+@app.post("/api/text_convert_async")
+async def api_text_convert_async(
+    text: str = Form(default=""),
+    font: str = Form(default=""),
+    font_size_mm: float = Form(default=5.5),
+    line_spacing: float = Form(default=1.6),
+    char_spacing: float = Form(default=1.15),
+    cjk_min_advance: float = Form(default=0.85),
+    align: str = Form(default="left"),
+    margin_left_mm: float = Form(default=15.0),
+    margin_right_mm: float = Form(default=15.0),
+    margin_top_mm: float = Form(default=15.0),
+    margin_bottom_mm: float = Form(default=15.0),
+    jitter: float = Form(default=0.35),
+    jitter_seed: int = Form(default=20240601),
+    paper_width_mm: float = Form(default=210.0),
+    paper_height_mm: float = Form(default=297.0),
+    draw_ruled_lines: str = Form(default="false"),
+    z_up: float = Form(default=0.0),
+    z_down: float = Form(default=2.0),
+    z_speed: float = Form(default=5000.0),
+    feed_rate: float = Form(default=3000.0),
+    rapid_rate: Optional[float] = Form(default=None),
+    dwell_down_sec: float = Form(default=0.06),
+    flip_x: Optional[bool] = Form(default=None),
+    flip_y: Optional[bool] = Form(default=None),
+    swap_xy: Optional[bool] = Form(default=None),
+    page_origin: Optional[str] = Form(default=None),
+    origin_reference: Optional[str] = Form(default=None),
+    content_scale: Optional[float] = Form(default=None),
+) -> JSONResponse:
+    if not str(text or "").strip():
+        raise HTTPException(status_code=400, detail="请输入要手写的文字内容")
+    if abs(float(z_down) - float(z_up)) < 1e-9:
+        raise HTTPException(status_code=400, detail="z_up 与 z_down 不能相同")
+    if not _is_positive_speed(z_speed) or not _is_positive_speed(feed_rate):
+        raise HTTPException(status_code=400, detail="Z 速度与绘制进给必须为有限正数")
+    if rapid_rate is not None and not _is_positive_speed(rapid_rate):
+        raise HTTPException(status_code=400, detail="空跑速度必须为有限正数")
+    if str(align).lower() not in {"left", "center", "right"}:
+        raise HTTPException(status_code=400, detail="align 必须是 left/center/right")
+
+    config = load_pipeline_config()
+    config.handwriting.jitter_strength = max(0.0, min(1.0, float(jitter)))
+    config.handwriting.char_spacing_factor = max(
+        0.25, min(3.0, float(char_spacing))
+    )
+    config.handwriting.cjk_min_advance_ratio = max(
+        0.0, min(2.0, float(cjk_min_advance))
+    )
+    selected_font = _resolve_font(font)
+    if selected_font is not None:
+        config.fonts.primary_font = str(selected_font)
+    elif font:
+        raise HTTPException(status_code=400, detail=f"找不到字库：{font}")
+
+    payload = {
+        "z_up": z_up,
+        "z_down": z_down,
+        "z_speed": z_speed,
+        "feed_rate": feed_rate,
+        "rapid_rate": rapid_rate,
+        "dwell_down_sec": dwell_down_sec,
+        "flip_x": flip_x,
+        "flip_y": flip_y,
+        "swap_xy": swap_xy,
+        "page_origin": page_origin,
+        "origin_reference": origin_reference,
+        "content_scale": content_scale,
+    }
+    machine = _machine_from_payload(
+        {key: value for key, value in payload.items() if value is not None}
+    )
+    machine.dwell_down_sec = max(0.0, float(dwell_down_sec))
+
+    options = TextEditorOptions(
+        text=text,
+        font_path=str(selected_font) if selected_font else None,
+        font_size_mm=float(font_size_mm),
+        line_spacing=float(line_spacing),
+        char_spacing_factor=float(config.handwriting.char_spacing_factor),
+        cjk_min_advance_ratio=float(config.handwriting.cjk_min_advance_ratio),
+        align=str(align).lower(),
+        margin_left_mm=float(margin_left_mm),
+        margin_right_mm=float(margin_right_mm),
+        margin_top_mm=float(margin_top_mm),
+        margin_bottom_mm=float(margin_bottom_mm),
+        jitter_strength=float(config.handwriting.jitter_strength),
+        jitter_seed=int(jitter_seed),
+        paper_width_mm=float(paper_width_mm),
+        paper_height_mm=float(paper_height_mm),
+        draw_ruled_lines=_truthy(draw_ruled_lines),
+    )
+
+    job_dir = _job_dir("text")
+    task_id = _new_convert_task(job_dir.name, 1)
+    thread = threading.Thread(
+        target=_run_text_task,
+        args=(task_id, job_dir, options, config, machine),
+        name=f"text-{task_id[:8]}",
+        daemon=True,
+    )
+    thread.start()
+    return JSONResponse(
+        {
+            "task_id": task_id,
+            "job_id": job_dir.name,
+            "status": "queued",
+            "axis_status": machine.axis_status,
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
+# Milestone 4: USB device REST API
+# ---------------------------------------------------------------------------
+async def _request_payload(request: Request) -> Dict[str, Any]:
+    """Accept both ``application/json`` and form-encoded request bodies."""
+
+    content_type = request.headers.get("content-type", "").lower()
+    if "application/json" in content_type:
+        try:
+            data = await request.json()
+        except Exception:
+            return {}
+        return data if isinstance(data, dict) else {}
+    try:
+        form = await request.form()
+        return {str(key): value for key, value in form.items()}
+    except Exception:
+        return {}
+
+
+def _payload_bool(data: Dict[str, Any], key: str, default: bool = False) -> bool:
+    if key not in data:
+        return default
+    value = data.get(key)
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on", "y"}
+
+
+def _optional_bool(data: Dict[str, Any], key: str) -> Optional[bool]:
+    """Return ``None`` when the key is absent so live setters can skip it."""
+
+    if key not in data or data.get(key) is None:
+        return None
+    return _payload_bool(data, key)
+
+
+def _axes_payload(data: Dict[str, Any]) -> Dict[str, Any]:
+    axes: Dict[str, Any] = {
+        "flip_x": _optional_bool(data, "flip_x"),
+        "flip_y": _optional_bool(data, "flip_y"),
+        "swap_xy": _optional_bool(data, "swap_xy"),
+    }
+    origin = data.get("page_origin")
+    if origin is not None and str(origin).strip() != "":
+        axes["page_origin"] = str(origin).strip()
+    origin_ref = data.get("origin_reference")
+    if origin_ref is not None and str(origin_ref).strip() != "":
+        axes["origin_reference"] = str(origin_ref).strip()
+    return axes
+
+
+def _payload_float(data: Dict[str, Any], key: str, default: float = 0.0) -> float:
+    value = data.get(key, default)
+    if value is None or str(value).strip() == "":
+        return float(default)
+    return float(value)
+
+
+def _machine_from_payload(
+    data: Dict[str, Any], profile_path: Optional[Path] = None
+) -> MachineProfile:
+    """Build the connection-time machine profile from the current form values."""
+
+    machine = (
+        MachineProfile.load(profile_path)
+        if profile_path is not None
+        else load_machine_profile()
+    )
+    for key in (
+        "z_up",
+        "z_down",
+        "z_speed",
+        "feed_rate",
+        "rapid_rate",
+        "dwell_down_sec",
+        "bed_width_mm",
+        "bed_height_mm",
+        "offset_x_mm",
+        "offset_y_mm",
+        "content_scale",
+    ):
+        if key in data and str(data.get(key)).strip() != "":
+            val = float(data[key])
+            if key == "content_scale" and (not math.isfinite(val) or val <= 0.0):
+                raise HTTPException(status_code=400, detail="等比例缩放倍率必须为有限正数")
+            setattr(machine, key, val)
+    for key in ("flip_x", "flip_y", "swap_xy"):
+        if key in data and data.get(key) is not None:
+            setattr(machine, key, _payload_bool(data, key, bool(getattr(machine, key))))
+    origin = str(data.get("page_origin") or "").strip()
+    if origin:
+        try:
+            machine.page_origin = normalize_page_origin(origin)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    origin_ref = str(data.get("origin_reference") or "").strip()
+    if origin_ref:
+        try:
+            machine.origin_reference = normalize_origin_reference(origin_ref)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if abs(machine.z_down - machine.z_up) < 1e-9:
+        raise HTTPException(status_code=400, detail="z_up 与 z_down 不能相同")
+    if not (
+        _is_positive_speed(machine.z_speed)
+        and _is_positive_speed(machine.feed_rate)
+        and _is_positive_speed(machine.rapid_rate)
+    ):
+        raise HTTPException(status_code=400, detail="Z 速度、绘制进给与空跑速度必须为有限正数")
+    return machine
+
+
+def _require_connected() -> GrblSender:
+    if not _sender.connected:
+        raise HTTPException(
+            status_code=400,
+            detail="尚未连接写字机，请先在上方选择串口并点击【连接】",
+        )
+    return _sender
+
+
+def _effective_speed(speed: Dict[str, Any]) -> Dict[str, float]:
+    """Resolve base / override / ``speed_scale`` into the next-line F value."""
+
+    scale = float(speed.get("speed_scale") or 1.0)
+
+    def resolve(base_key: str, override_key: str) -> float:
+        override = speed.get(override_key)
+        base = override if override is not None else speed.get(base_key, 0.0)
+        return float(base) * scale
+
+    return {
+        "feed_rate": resolve("feed_rate", "override_feed_rate"),
+        "rapid_rate": resolve("rapid_rate", "override_rapid_rate"),
+        "z_speed": resolve("z_speed", "override_z_speed"),
+        "jog_speed": float(speed.get("jog_speed") or 0.0),
+    }
+
+
+def _grbl_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, GCodeOutOfBoundsError):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, GrblConnectionError):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, GrblStateError):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, GrblCommandError):
+        return HTTPException(status_code=502, detail=str(exc))
+    if isinstance(exc, (GrblError, ValueError)):
+        return HTTPException(status_code=400, detail=str(exc))
+    return HTTPException(status_code=500, detail=f"设备操作失败: {exc}")
+
+
+def _resolve_trace_bounds(data: Dict[str, Any]) -> Dict[str, float]:
+    """Resolve the *ink-only* page rectangle used by border tracing.
+
+    Priority:
+    1. explicit ``min_x/min_y/max_x/max_y`` (or a ``bounds`` mapping);
+    2. an explicit ``ink_bounds`` mapping;
+    3. the registered page's cached ``ink_bounds``;
+    4. a fresh :func:`simulate_gcode` run over that page's ``.gcode``.
+
+    ``bounds_xy`` (which intentionally includes every travel / (0,0) point) is
+    never used for tracing any more.
+    """
+
+    keys = ("min_x", "min_y", "max_x", "max_y")
+
+    def _extract(box: Any) -> Optional[Dict[str, float]]:
+        if isinstance(box, dict) and bbox_is_valid(box):
+            return {key: float(box[key]) for key in keys}
+        return None
+
+    if all(key in data and str(data.get(key)).strip() != "" for key in keys):
+        return {key: float(data[key]) for key in keys}
+
+    explicit = _extract(data.get("bounds")) or _extract(data.get("ink_bounds"))
+    if explicit is not None:
+        return explicit
+
+    job_id = str(data.get("job_id") or "").strip()
+    if not job_id:
+        raise HTTPException(
+            status_code=400,
+            detail="请提供 min_x/min_y/max_x/max_y，或 job_id + page 以读取文字落笔边界",
+        )
+    job = _get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在或已过期：{job_id}")
+    pages = job["pages"]
+    if not pages:
+        raise HTTPException(status_code=400, detail="该任务没有可巡边的页面")
+
+    page_value = data.get("page")
+    target: Optional[Dict[str, Any]] = None
+    if page_value is None or str(page_value).strip() == "":
+        target = pages[0]
+    else:
+        try:
+            wanted = int(float(page_value))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="page 必须是页码数字") from None
+        for item in pages:
+            if int(item.get("page", -1)) == wanted:
+                target = item
+                break
+        if target is None:
+            raise HTTPException(status_code=404, detail=f"任务中没有第 {wanted} 页")
+
+    ink = _extract(target.get("ink_bounds"))
+    if ink is not None:
+        return ink
+
+    # Backwards compatibility: older job registries only stored ``bounds`` and
+    # the raw .gcode path.  Re-parse the actual ink motion instead of falling
+    # back to the full travel bounding box.
+    gcode_path = target.get("gcode_path")
+    if gcode_path and Path(str(gcode_path)).is_file():
+        try:
+            simulation = simulate_gcode(str(gcode_path), _sender.machine)
+            ink = _extract(simulation.metrics.get("ink_bounds"))
+        except Exception as exc:  # pragma: no cover - corrupt gcode
+            raise HTTPException(
+                status_code=500, detail=f"G-code 文字边界解析失败: {exc}"
+            ) from exc
+        if ink is not None:
+            return ink
+
+    raise HTTPException(
+        status_code=400,
+        detail="该页面没有可用的文字落笔边界（ink_bounds），无法巡边",
+    )
+
+
+def _trace_cache_key(path: Optional[str], mtime_ns: int, machine: MachineProfile) -> str:
+    return "|".join(
+        [
+            str(path or ""),
+            str(int(mtime_ns)),
+            machine.axis_status,
+            f"{float(machine.bed_width_mm):g}x{float(machine.bed_height_mm):g}",
+            f"{float(machine.z_up):g}/{float(machine.z_down):g}",
+        ]
+    )
+
+
+def _simulate_gcode_for_trace(
+    gcode_path: Optional[str], gcode_text: Optional[str], machine: MachineProfile
+) -> Any:
+    """Reverse-parse one page for the live trace, with a small mtime cache."""
+
+    mtime_ns = 0
+    cache_key = ""
+    if gcode_path:
+        path = Path(str(gcode_path)).expanduser()
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail=f"G-code 文件不存在：{path}")
+        mtime_ns = path.stat().st_mtime_ns
+        cache_key = _trace_cache_key(str(path), mtime_ns, machine)
+        with _LIVE_TRACE_LOCK:
+            cached = _LIVE_TRACE_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        simulation = simulate_gcode(path, machine)
+    elif gcode_text:
+        handle = tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix=".gcode",
+            prefix="live_trace_",
+            delete=False,
+            encoding="utf-8",
+            newline="\n",
+        )
+        temp_path = Path(handle.name)
+        try:
+            handle.write(str(gcode_text))
+            handle.close()
+            simulation = simulate_gcode(temp_path, machine)
+        finally:
+            try:
+                if not handle.closed:
+                    handle.close()
+            except Exception:
+                pass
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+    else:
+        raise HTTPException(status_code=400, detail="没有可解析的 G-code 路径或内容")
+
+    static = {
+        "width_mm": round(float(simulation.page_width_mm), 4),
+        "height_mm": round(float(simulation.page_height_mm), 4),
+        "ink_bounds": dict(simulation.metrics.get("ink_bounds", {})),
+        "bounds_xy": dict(simulation.metrics.get("bounds_xy", {})),
+        "origin_reference": str(simulation.metrics.get("origin_reference") or machine.origin_reference),
+        "origin_box": simulation.metrics.get("origin_box"),
+        "origin_page_xy": list(simulation.metrics.get("origin_page_xy") or [0.0, 0.0]),
+        "total_source_lines": int(simulation.gcode_lines),
+        "segments": [
+            [
+                round(float(segment.start_xy[0]), 4),
+                round(float(segment.start_xy[1]), 4),
+                round(float(segment.end_xy[0]), 4),
+                round(float(segment.end_xy[1]), 4),
+                1 if segment.pen_down else 0,
+                int(segment.line_no),
+            ]
+            for segment in simulation.segments
+        ],
+    }
+    if cache_key:
+        with _LIVE_TRACE_LOCK:
+            _LIVE_TRACE_CACHE[cache_key] = static
+            while len(_LIVE_TRACE_CACHE) > _LIVE_TRACE_CACHE_LIMIT:
+                _LIVE_TRACE_CACHE.pop(next(iter(_LIVE_TRACE_CACHE)))
+    return static
+
+
+def _resolve_live_trace_page(
+    data: Dict[str, Any],
+) -> Tuple[Dict[str, Any], str, bool]:
+    """Return ``(page_descriptor, job_id, follows_sender)`` for the trace API."""
+
+    job_id = str(data.get("job_id") or "").strip()
+    page_value = data.get("page")
+    sender_page = _sender.current_page_info()
+    current_state = _sender.get_state()
+
+    if job_id:
+        job = _get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"任务不存在或已过期：{job_id}")
+        pages = job["pages"]
+        if not pages:
+            raise HTTPException(status_code=400, detail="该任务没有页面")
+        target: Optional[Dict[str, Any]] = None
+        follows = False
+        if page_value is None or str(page_value).strip() == "":
+            if (
+                sender_page is not None
+                and str(current_state.get("current_job_id") or "") == job_id
+            ):
+                key = sender_page.get("page_key")
+                for item in pages:
+                    if item.get("page_key", item.get("page")) == key:
+                        target = item
+                        follows = True
+                        break
+            target = target or pages[0]
+        else:
+            try:
+                wanted = int(float(page_value))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="page 必须是页码数字") from None
+            for item in pages:
+                if int(item.get("page", -1)) == wanted:
+                    target = item
+                    if (
+                        sender_page is not None
+                        and str(current_state.get("current_job_id") or "") == job_id
+                        and int(sender_page.get("page", -1)) == wanted
+                    ):
+                        follows = True
+                    break
+            if target is None:
+                raise HTTPException(status_code=404, detail=f"任务中没有第 {wanted} 页")
+        return {
+            "page": int(target.get("page", 1)),
+            "page_key": target.get("page_key", target.get("page", 1)),
+            "label": str(target.get("label") or ""),
+            "gcode_path": target.get("gcode_path"),
+            "gcode_text": target.get("gcode_text"),
+            "job_id": job_id,
+        }, job_id, follows
+
+    if sender_page is not None:
+        if page_value is not None and str(page_value).strip() != "":
+            try:
+                if int(float(page_value)) != int(sender_page.get("page", 1)):
+                    # A page number without job_id can only refer to the
+                    # sender's retained current/last page.
+                    raise HTTPException(
+                        status_code=404,
+                        detail="未指定 job_id 时只能查询当前/最近一次发送页",
+                    )
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="page 必须是页码数字") from None
+        return sender_page, str(current_state.get("current_job_id") or ""), True
+
+    if page_value is not None and str(page_value).strip() != "":
+        raise HTTPException(
+            status_code=404,
+            detail="尚未发送任何页面，且未提供 job_id；无法解析实时字迹",
+        )
+    raise HTTPException(
+        status_code=404,
+        detail="尚未发送任何页面；请先发送当前页/校准卡，或传入 job_id + page",
+    )
+
+
+def _build_live_trace_payload(data: Dict[str, Any]) -> Dict[str, Any]:
+    page, job_id, follows_sender = _resolve_live_trace_page(data)
+    state = _sender.get_state()
+    static = _simulate_gcode_for_trace(
+        page.get("gcode_path"), page.get("gcode_text"), _sender.machine
+    )
+    if page.get("width_mm"):
+        static = dict(static)
+        static["width_mm"] = round(float(page["width_mm"]), 4)
+    if page.get("height_mm"):
+        static = dict(static)
+        static["height_mm"] = round(float(page["height_mm"]), 4)
+
+    if follows_sender:
+        current_source_line = int(state.get("current_source_line") or 0)
+        pen_is_down = bool(state.get("pen_is_down"))
+        live_page_xy = list(state.get("live_page_xy") or [0.0, 0.0])
+        status = str(state.get("status") or "IDLE")
+    else:
+        # A historical page is treated as fully written / idle.
+        current_source_line = int(static["total_source_lines"])
+        pen_is_down = False
+        live_page_xy = [0.0, 0.0]
+        status = "IDLE"
+
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "page": int(page.get("page", 1)),
+        "page_key": page.get("page_key", page.get("page", 1)),
+        "label": page.get("label", ""),
+        "width_mm": float(static["width_mm"]),
+        "height_mm": float(static["height_mm"]),
+        "ink_bounds": dict(static["ink_bounds"]),
+        "bounds_xy": dict(static["bounds_xy"]),
+        "segments": static["segments"],
+        "total_source_lines": int(static["total_source_lines"]),
+        "current_source_line": current_source_line,
+        "pen_is_down": pen_is_down,
+        "live_page_xy": [round(float(v), 4) for v in live_page_xy],
+        "status": status,
+        "page_origin": _sender.machine.page_origin,
+        "origin_reference": str(static.get("origin_reference") or _sender.machine.origin_reference),
+        "origin_box": static.get("origin_box"),
+        "origin_page_xy": list(static.get("origin_page_xy") or [0.0, 0.0]),
+        "axis_status": _sender.machine.axis_status,
+        "flip_x": bool(_sender.machine.flip_x),
+        "flip_y": bool(_sender.machine.flip_y),
+        "swap_xy": bool(_sender.machine.swap_xy),
+        "progress_pct": float(state.get("progress_pct") or 0.0),
+        "current_page_index": int(state.get("current_page_index") or 0),
+        "total_pages": int(state.get("total_pages") or 0),
+        "current_line": int(state.get("current_line") or 0),
+        "total_lines": int(state.get("total_lines") or 0),
+        "current_command": str(state.get("current_command") or ""),
+        "current_job_id": str(state.get("current_job_id") or ""),
+        "is_current": bool(follows_sender),
+        "source_gcode": page.get("gcode_path") or page.get("label") or "",
+    }
+
+
+
+def _select_job_pages(
+    job_pages: Sequence[Dict[str, Any]], spec: Any
+) -> List[Dict[str, Any]]:
+    if spec is None or str(spec).strip() == "" or str(spec).strip().lower() == "all":
+        return list(job_pages)
+    if isinstance(spec, list):
+        wanted = {int(float(value)) for value in spec}
+    else:
+        parsed = _parse_pages(str(spec))
+        if not parsed:
+            return list(job_pages)
+        wanted = set(parsed)
+    selected = [item for item in job_pages if int(item.get("page", -1)) in wanted]
+    if not selected:
+        raise HTTPException(
+            status_code=400,
+            detail=f"指定页 {sorted(wanted)} 不在该任务中",
+        )
+    return selected
+
+
+@app.get("/api/device/ports")
+async def api_device_ports() -> Dict[str, Any]:
+    ports = await run_in_threadpool(list_serial_ports)
+    return {
+        "ok": True,
+        "ports": ports,
+        "recommended": recommended_port(ports),
+        "mock_port": MOCK_PORT,
+    }
+
+
+@app.get("/api/device/status")
+async def api_device_status() -> Dict[str, Any]:
+    return {"ok": True, **_sender.get_state()}
+
+
+@app.get("/api/device/live_trace")
+async def api_device_live_trace(request: Request) -> Dict[str, Any]:
+    """Return the lightweight paper-space trace of the current sent page.
+
+    Query parameters (all optional): ``job_id`` and ``page``.  Without them the
+    sender's current / most-recent page is used.  The trace is always parsed
+    from the *same* ``.gcode`` file that is being streamed, so the browser sees
+    exactly what the machine executes.
+    """
+
+    data = {key: value for key, value in request.query_params.items()}
+    try:
+        return await run_in_threadpool(_build_live_trace_payload, data)
+    except HTTPException:
+        raise
+    except Exception as exc:  # pragma: no cover - defensive
+        raise HTTPException(status_code=500, detail=f"实时字迹解析失败: {exc}") from exc
+
+
+@app.post("/api/device/connect")
+async def api_device_connect(request: Request) -> Dict[str, Any]:
+    data = await _request_payload(request)
+    port = str(data.get("port") or "").strip()
+    if not port:
+        raise HTTPException(status_code=400, detail="请选择串口（COMx 或 mock:grbl）")
+    try:
+        baudrate = int(float(data.get("baudrate") or 115200))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="波特率必须是数字") from None
+    try:
+        mock_delay = max(0.0, min(1.0, _payload_float(data, "mock_delay_sec", 0.002)))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="mock_delay_sec 必须是数字") from None
+    machine = _machine_from_payload(data)
+    try:
+        state = await run_in_threadpool(
+            lambda: _sender.connect(
+                port,
+                baudrate=baudrate,
+                machine_profile=machine,
+                mock_delay_sec=mock_delay,
+            )
+        )
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    return {
+        "ok": True,
+        "message": f"已连接 {port}"
+        + ("（无硬件仿真）" if port == MOCK_PORT else ""),
+        **state,
+    }
+
+
+@app.get("/api/device/speed")
+async def api_device_speed_get() -> Dict[str, Any]:
+    """Return the machine-profile defaults plus the live, unlimited speed state."""
+
+    speed = _sender.get_speed()
+    try:
+        profile_machine = MachineProfile.load(MACHINE_PROFILE_PATH)
+        profile = _machine_profile_dict(profile_machine)
+        profile_path = str(MACHINE_PROFILE_PATH)
+    except Exception:  # pragma: no cover - missing / broken YAML
+        profile = _machine_profile_dict(_sender.machine)
+        profile_path = str(MACHINE_PROFILE_PATH)
+    state = _sender.get_state()
+    return {
+        "ok": True,
+        "connected": bool(state.get("connected")),
+        "status": state.get("status"),
+        "speed": speed,
+        "effective_speed": _effective_speed(speed),
+        "machine_profile": profile,
+        "machine_profile_path": profile_path,
+        "machine": _sender.machine.to_dict(),
+    }
+
+
+@app.post("/api/device/speed")
+async def api_device_speed_post(request: Request) -> Dict[str, Any]:
+    """Apply any finite positive speed, live (works while ``RUNNING``).
+
+    No upper/lower bound, no clamp and no ``rapid_rate >= feed_rate`` rewrite.
+    Set ``persist=true`` to write ``feed_rate`` / ``rapid_rate`` / ``z_speed``
+    back into ``config/machine_profile.yaml``.
+    """
+
+    data = await _request_payload(request)
+    try:
+        speed = _sender.set_speed(
+            feed_rate=_optional_float(data, "feed_rate"),
+            rapid_rate=_optional_float(data, "rapid_rate"),
+            z_speed=_optional_float(data, "z_speed"),
+            jog_speed=_optional_float(data, "jog_speed"),
+            speed_scale=_optional_float(data, "speed_scale"),
+            override_feed_rate=_optional_float(data, "override_feed_rate"),
+            override_rapid_rate=_optional_float(data, "override_rapid_rate"),
+            override_z_speed=_optional_float(data, "override_z_speed"),
+            clear_overrides=_payload_bool(data, "clear_overrides", False),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    persist = _payload_bool(data, "persist", False)
+    persisted_path: Optional[str] = None
+    if persist:
+        try:
+            persisted_machine = MachineProfile.load(MACHINE_PROFILE_PATH)
+            persisted_machine.feed_rate = float(speed["feed_rate"])
+            persisted_machine.rapid_rate = float(speed["rapid_rate"])
+            persisted_machine.z_speed = float(speed["z_speed"])
+            saved = await run_in_threadpool(
+                save_machine_profile, persisted_machine, MACHINE_PROFILE_PATH
+            )
+            persisted_path = str(saved)
+            profile_machine = MachineProfile.load(MACHINE_PROFILE_PATH)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"速度保存失败: {exc}") from exc
+    else:
+        try:
+            profile_machine = MachineProfile.load(MACHINE_PROFILE_PATH)
+        except Exception:  # pragma: no cover - missing / broken YAML
+            profile_machine = _sender.machine
+
+    state = _sender.get_state()
+    return {
+        "ok": True,
+        "message": (
+            "速度已实时生效（无上下限限制）"
+            + ("，并已写回 machine_profile.yaml" if persist else "")
+        ),
+        "persisted": bool(persist),
+        "persist_path": persisted_path,
+        "effective_speed": _effective_speed(speed),
+        "machine_profile": _machine_profile_dict(profile_machine),
+        **state,
+        "speed": speed,
+        "machine": _sender.machine.to_dict(),
+    }
+
+
+@app.post("/api/device/axes")
+async def api_device_axes(request: Request) -> Dict[str, Any]:
+    """Apply ``flip_x`` / ``flip_y`` / ``swap_xy`` live — no reconnect needed.
+
+    The very next ``POST /api/device/jog`` already uses the new mapping.  A
+    ``RUNNING`` job is refused with 409 so a page can never be mirrored halfway
+    through.  Pass ``persist=true`` to also write
+    ``config/machine_profile.yaml``.
+    """
+
+    data = await _request_payload(request)
+    axes = _axes_payload(data)
+    try:
+        state = await run_in_threadpool(lambda: _sender.set_axes(**axes))
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+
+    persist = _payload_bool(data, "persist", False)
+    persisted_path: Optional[str] = None
+    if persist:
+        try:
+            machine = MachineProfile.load(MACHINE_PROFILE_PATH)
+            for key in ("flip_x", "flip_y", "swap_xy"):
+                if axes.get(key) is not None:
+                    setattr(machine, key, bool(axes[key]))
+            if axes.get("page_origin"):
+                machine.page_origin = str(axes["page_origin"])
+            if axes.get("origin_reference"):
+                machine.origin_reference = normalize_origin_reference(
+                    axes["origin_reference"]
+                )
+            saved = await run_in_threadpool(
+                save_machine_profile, machine, MACHINE_PROFILE_PATH
+            )
+            persisted_path = str(saved)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"轴向映射保存失败: {exc}") from exc
+
+    label = state.get("axes", {}).get("label") or _sender.machine.axis_status
+    payload = dict(state)
+    payload.pop("message", None)
+    return {
+        "ok": True,
+        **payload,
+        "message": f"轴向映射已更新：{label}，点动与后续生成立即生效"
+        + ("，并已写回 machine_profile.yaml" if persist else ""),
+        "persisted": bool(persist),
+        "persist_path": persisted_path,
+        "changed": state.get("changed", []),
+    }
+
+
+@app.post("/api/device/feed_override")
+async def api_device_feed_override(request: Request) -> Dict[str, Any]:
+    """Send a GRBL 1.1 native realtime feed-override byte (0x90..0x94)."""
+
+    _require_connected()
+    data = await _request_payload(request)
+    action = str(data.get("action") or "").strip().lower()
+    if action not in FEED_OVERRIDE_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail="action 必须是 reset / inc10 / dec10 / inc1 / dec1",
+        )
+    try:
+        state = await run_in_threadpool(
+            lambda: _sender.send_feed_override(action)
+        )
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    return {
+        "ok": True,
+        "message": f"已发送 GRBL 实时进给倍率字节 {action}",
+        "action": action,
+        "byte": f"0x{FEED_OVERRIDE_BYTES[action]:02X}",
+        **state,
+    }
+
+
+@app.post("/api/device/disconnect")
+async def api_device_disconnect() -> Dict[str, Any]:
+    try:
+        state = await run_in_threadpool(_sender.disconnect)
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    return {"ok": True, "message": "串口已断开", **state}
+
+
+@app.post("/api/device/jog")
+async def api_device_jog(request: Request) -> Dict[str, Any]:
+    _require_connected()
+    data = await _request_payload(request)
+    try:
+        dx = _payload_float(data, "dx", 0.0)
+        dy = _payload_float(data, "dy", 0.0)
+        dz = _payload_float(data, "dz", 0.0)
+        feed_value = data.get("feed")
+        feed = None if feed_value in (None, "") else float(feed_value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="点动距离/进给必须是数字") from None
+    try:
+        state = await run_in_threadpool(lambda: _sender.jog(dx, dy, dz, feed))
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    jog_info = state.get("last_jog") or {}
+    machine_delta = jog_info.get("machine") or {}
+    message = f"点动完成 dx={dx} dy={dy} dz={dz}"
+    if machine_delta:
+        message += (
+            f" · 机器指令 X{machine_delta.get('dx', 0.0):.3f} "
+            f"Y{machine_delta.get('dy', 0.0):.3f} Z{machine_delta.get('dz', 0.0):.3f}"
+            f" [{state.get('axes', {}).get('label', '')}]"
+        )
+    return {"ok": True, "message": message, **state}
+
+
+@app.post("/api/device/zero")
+async def api_device_zero(request: Request) -> Dict[str, Any]:
+    _require_connected()
+    data = await _request_payload(request)
+    axes = str(data.get("axes") or "XYZ").upper()
+    try:
+        state = await run_in_threadpool(lambda: _sender.set_zero(axes))
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    return {"ok": True, "message": f"当前位置已设为原点 G92 {axes}", **state}
+
+
+@app.post("/api/device/pen")
+async def api_device_pen(request: Request) -> Dict[str, Any]:
+    _require_connected()
+    data = await _request_payload(request)
+    action = str(data.get("action") or "").strip().lower()
+    if action not in {"up", "down"}:
+        raise HTTPException(status_code=400, detail="action 必须是 up 或 down")
+    try:
+        if action == "up":
+            state = await run_in_threadpool(_sender.pen_up)
+            message = "测试抬笔完成"
+        else:
+            state = await run_in_threadpool(_sender.pen_down)
+            message = "测试落笔完成"
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    return {"ok": True, "message": message, **state}
+
+
+@app.post("/api/device/home")
+async def api_device_home() -> Dict[str, Any]:
+    _require_connected()
+    try:
+        state = await run_in_threadpool(_sender.go_home)
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    return {"ok": True, "message": "已安全抬笔并回到原点", **state}
+
+
+@app.post("/api/device/unlock")
+async def api_device_unlock() -> Dict[str, Any]:
+    _require_connected()
+    try:
+        state = await run_in_threadpool(_sender.unlock)
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    return {"ok": True, "message": "已发送 $X 解除 Alarm", **state}
+
+
+@app.post("/api/device/command")
+async def api_device_command(request: Request) -> Dict[str, Any]:
+    _require_connected()
+    data = await _request_payload(request)
+    command = str(data.get("command") or "").strip()
+    if not command:
+        raise HTTPException(status_code=400, detail="自定义指令不能为空")
+    try:
+        reply = await run_in_threadpool(lambda: _sender.send_raw_command(command))
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    return {
+        "ok": True,
+        "message": f"已发送 {command}",
+        "reply": reply,
+        **_sender.get_state(),
+    }
+
+
+@app.post("/api/device/trace_border")
+async def api_device_trace_border(request: Request) -> Dict[str, Any]:
+    _require_connected()
+    data = await _request_payload(request)
+    bounds = _resolve_trace_bounds(data)
+    try:
+        state = await run_in_threadpool(
+            lambda: _sender.trace_border(
+                bounds["min_x"],
+                bounds["min_y"],
+                bounds["max_x"],
+                bounds["max_y"],
+            )
+        )
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    width = max(0.0, bounds["max_x"] - bounds["min_x"])
+    height = max(0.0, bounds["max_y"] - bounds["min_y"])
+    return {
+        "ok": True,
+        "message": (
+            "抬笔走文字边框完成："
+            f"({bounds['min_x']:.1f},{bounds['min_y']:.1f}) -> "
+            f"({bounds['max_x']:.1f},{bounds['max_y']:.1f}) mm "
+            f"[{width:.1f} × {height:.1f} mm]"
+        ),
+        "bounds": bounds,
+        "ink_bounds": {
+            **bounds,
+            "width_mm": round(width, 4),
+            "height_mm": round(height, 4),
+        },
+        **state,
+    }
+
+
+@app.post("/api/device/send")
+async def api_device_send(request: Request) -> Dict[str, Any]:
+    _require_connected()
+    data = await _request_payload(request)
+    allow_out_of_bounds = _payload_bool(data, "allow_out_of_bounds", False)
+    auto_advance = _payload_bool(data, "auto_advance_pages", False)
+    auto_zero_xyz = _payload_bool(data, "auto_zero_xyz", True)
+    target = str(data.get("target") or "").strip().lower()
+    send_job_id = ""
+
+    pages: List[Dict[str, Any]] = []
+    if target == "calibration":
+        job_dir = _job_dir("send_calibration")
+        send_job_id = job_dir.name
+        machine = _sender.machine
+
+        def _build() -> Any:
+            return build_calibration_card(machine, job_dir)
+
+        try:
+            result = await run_in_threadpool(_build)
+        except Exception as exc:  # pragma: no cover - generation failure
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=500, detail=f"校准卡生成失败: {exc}"
+            ) from exc
+        _register_job(
+            job_dir.name,
+            [
+                {
+                    "page": 1,
+                    "label": "calibration_card",
+                    "gcode_path": str(result.gcode_path),
+                    "stats_path": str(result.stats_path),
+                    "layers_path": str(result.layers_path) if result.layers_path else "",
+                    "width_mm": round(float(result.simulation.page_width_mm), 4),
+                    "height_mm": round(float(result.simulation.page_height_mm), 4),
+                    "bounds": dict(result.simulation.metrics.get("bounds_xy", {})),
+                    "ink_bounds": dict(result.simulation.metrics.get("ink_bounds", {})),
+                    "estimated_sec": float(
+                        result.simulation.metrics.get("estimated_time_sec", 0.0)
+                    ),
+                }
+            ],
+            machine=machine,
+            source_pdf="calibration card",
+            kind="calibration",
+            index_path=job_dir / "index.html",
+        )
+        pages = [
+            {
+                "label": "calibration_card",
+                "page": 1,
+                "page_key": 1,
+                "job_id": send_job_id,
+                "width_mm": round(float(result.simulation.page_width_mm), 4),
+                "height_mm": round(float(result.simulation.page_height_mm), 4),
+                "gcode_path": str(result.gcode_path),
+            }
+        ]
+    else:
+        pages_spec = data.get("pages")
+        if (
+            isinstance(pages_spec, list)
+            and pages_spec
+            and isinstance(pages_spec[0], dict)
+        ):
+            pages = list(pages_spec)
+        else:
+            job_id = str(data.get("job_id") or "").strip()
+            send_job_id = job_id
+            if job_id:
+                job = _get_job(job_id)
+                if job is None:
+                    raise HTTPException(
+                        status_code=404, detail=f"任务不存在或已过期：{job_id}"
+                    )
+                selected = _select_job_pages(job["pages"], pages_spec)
+                pages = [
+                    {
+                        "label": item["label"],
+                        "page": item.get("page"),
+                        "page_key": item.get("page_key", item.get("page")),
+                        "job_id": job_id,
+                        "width_mm": item.get("width_mm"),
+                        "height_mm": item.get("height_mm"),
+                        "gcode_path": item["gcode_path"],
+                    }
+                    for item in selected
+                ]
+            elif data.get("gcode_path") or data.get("gcode_text"):
+                pages = [
+                    {
+                        "label": str(data.get("label") or "manual_page"),
+                        "width_mm": data.get("width_mm"),
+                        "height_mm": data.get("height_mm"),
+                        "gcode_path": data.get("gcode_path"),
+                        "gcode_text": data.get("gcode_text"),
+                    }
+                ]
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="请提供 job_id + pages、gcode_path / gcode_text，或 target=calibration",
+                )
+
+    if not pages:
+        raise HTTPException(status_code=400, detail="没有可发送的页面")
+
+    try:
+        state = await run_in_threadpool(
+            lambda: _sender.start_job(
+                pages,
+                allow_out_of_bounds=allow_out_of_bounds,
+                auto_advance_pages=auto_advance,
+                job_id=send_job_id,
+                auto_zero_xyz=auto_zero_xyz,
+            )
+        )
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    return {
+        "ok": True,
+        "message": (
+            f"已自动将当前位置设为 XYZ 起始原点 (G92) 并开始发送 {len(pages)} 页"
+            if auto_zero_xyz
+            else f"已开始发送 {len(pages)} 页"
+        ),
+        "job_id": send_job_id,
+        "allow_out_of_bounds": allow_out_of_bounds,
+        "auto_advance_pages": auto_advance,
+        "auto_zero_xyz": auto_zero_xyz,
+        **state,
+    }
+
+
+@app.post("/api/device/pause")
+async def api_device_pause() -> Dict[str, Any]:
+    _require_connected()
+    try:
+        changed = _sender.pause()
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    if not changed:
+        raise HTTPException(status_code=409, detail="当前状态无法暂停（仅 RUNNING 可暂停）")
+    return {"ok": True, "message": "已发送 ! Feed Hold", **_sender.get_state()}
+
+
+@app.post("/api/device/resume")
+async def api_device_resume() -> Dict[str, Any]:
+    _require_connected()
+    try:
+        changed = _sender.resume()
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    if not changed:
+        raise HTTPException(status_code=409, detail="当前状态无法继续（仅 PAUSED 可继续）")
+    return {"ok": True, "message": "已发送 ~ Cycle Start", **_sender.get_state()}
+
+
+@app.post("/api/device/next_page")
+async def api_device_next_page() -> Dict[str, Any]:
+    _require_connected()
+    changed = _sender.confirm_next_page()
+    if not changed:
+        raise HTTPException(status_code=409, detail="当前不在等待换纸状态")
+    return {"ok": True, "message": "已确认换纸，继续下一页", **_sender.get_state()}
+
+
+@app.post("/api/device/estop")
+async def api_device_estop() -> Dict[str, Any]:
+    _require_connected()
+    try:
+        state = await run_in_threadpool(_sender.estop)
+    except Exception as exc:
+        raise _grbl_http_error(exc) from exc
+    return {
+        "ok": True,
+        "message": "急停完成：已 Soft Reset、$X 解锁并安全抬笔",
+        **state,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Inline front-end
+# ---------------------------------------------------------------------------
+_WEB_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hybrid PDF Plotter · 中文工作台</title>
+<style>
+:root{
+  --bg:#eef1f6;--panel:#fff;--ink:#111a2b;--muted:#66758e;--line:#dbe2ec;
+  --accent:#0b5ed7;--accent2:#0a4bb0;--ok:#087443;--danger:#b42318;
+}
+*{box-sizing:border-box}
+body{margin:0;background:
+  radial-gradient(1200px 500px at 10% -10%,rgba(11,94,215,.12),transparent),
+  radial-gradient(900px 400px at 100% 0%,rgba(0,168,107,.10),transparent),var(--bg);
+  color:var(--ink);font-family:"Microsoft YaHei","Segoe UI",system-ui,-apple-system,sans-serif}
+header{padding:24px 30px 20px;display:flex;align-items:flex-end;justify-content:space-between;
+  gap:20px;flex-wrap:wrap;background:linear-gradient(105deg,#101b30,#17325c 58%,#0b5ed7);
+  color:#fff;box-shadow:0 8px 28px rgba(16,27,48,.22)}
+header h1{margin:0;font-size:23px;letter-spacing:.5px}
+header p{margin:6px 0 0;color:#c8d6f0;font-size:13px}
+header .meta{display:flex;gap:8px;flex-wrap:wrap;font-size:12px}
+header .meta span{background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.24);
+  padding:5px 10px;border-radius:999px;white-space:nowrap}
+main{max-width:1500px;margin:18px auto;padding:0 18px 30px;
+  display:grid;grid-template-columns:390px minmax(0,1fr);gap:18px;align-items:start}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;
+  box-shadow:0 12px 32px rgba(17,26,43,.07)}
+.form{padding:18px}
+.form h2{margin:0 0 14px;font-size:16px;display:flex;align-items:center;gap:8px}
+.form h2:not(:first-child){margin-top:22px;padding-top:18px;border-top:1px dashed var(--line)}
+.drop{border:2px dashed #b9c8e2;border-radius:13px;padding:18px 14px;text-align:center;
+  background:#f7faff;cursor:pointer;transition:.18s;position:relative}
+.drop:hover,.drop.over{border-color:var(--accent);background:#eef5ff}
+.drop input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.drop .big{font-size:26px;line-height:1}
+.drop b{display:block;margin:8px 0 3px;font-size:14px}
+.drop small{color:var(--muted);font-size:12px}
+.row{display:flex;gap:8px;margin-top:8px}
+.row .btn{flex:1}
+.btn{border:none;border-radius:9px;padding:10px 13px;font:inherit;font-weight:600;
+  cursor:pointer;background:#eef3fb;color:#1b3a6b;transition:.15s;text-decoration:none;
+  display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.btn:hover{filter:brightness(.97)}
+.btn.primary{background:linear-gradient(120deg,#0b5ed7,#0a4bb0);color:#fff;
+  box-shadow:0 6px 16px rgba(11,94,215,.28)}
+.btn.ghost{background:#f4f7fc;border:1px solid var(--line)}
+.btn.ghost.primary{background:linear-gradient(120deg,#0b5ed7,#0a4bb0);color:#fff;
+  border-color:transparent;box-shadow:0 6px 16px rgba(11,94,215,.28)}
+.btn.big{width:100%;padding:13px;font-size:15px;margin-top:14px}
+.btn:disabled{opacity:.55;cursor:not-allowed;box-shadow:none}
+label.f{display:block;font-size:12.5px;color:#34425c;margin:11px 0 5px;font-weight:600}
+input[type=text],input[type=number],select{width:100%;font:inherit;font-size:13px;
+  padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
+input[type=range]{width:100%;accent-color:var(--accent)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 10px}
+.switch{display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:8px 0;font-size:13px;color:#34425c;border-bottom:1px solid #f0f3f8}
+.switch:last-child{border-bottom:none}
+.toggle{position:relative;width:38px;height:22px;flex:0 0 auto}
+.toggle input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:2}
+.toggle span{position:absolute;inset:0;border-radius:999px;background:#c8d2e2;transition:.18s}
+.toggle span:after{content:"";position:absolute;left:3px;top:3px;width:16px;height:16px;
+  border-radius:50%;background:#fff;transition:.18s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.toggle input:checked + span{background:var(--accent)}
+.toggle input:checked + span:after{transform:translateX(16px)}
+.hint{font-size:11.5px;color:var(--muted);line-height:1.6;margin-top:5px}
+.chk{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#34425c;
+  font-weight:600;padding:8px 9px;border:1px solid var(--line);border-radius:8px;background:#f8fafd;cursor:pointer}
+.chk input{accent-color:var(--accent);width:16px;height:16px;margin:0}
+.modebar{display:flex;gap:7px;margin-bottom:16px;background:#eef3fb;padding:5px;border-radius:12px}
+.modetab{flex:1;border:none;border-radius:9px;padding:10px 8px;font:inherit;font-weight:700;
+  font-size:13px;cursor:pointer;background:transparent;color:#24508f;transition:.15s}
+.modetab.active{background:linear-gradient(120deg,#0b5ed7,#0a4bb0);color:#fff;
+  box-shadow:0 5px 14px rgba(11,94,215,.26)}
+textarea{width:100%;min-height:190px;font:inherit;font-size:13px;line-height:1.75;
+  padding:10px 11px;border:1px solid var(--line);border-radius:9px;background:#fff;
+  color:var(--ink);resize:vertical}
+.ovlist{display:flex;flex-direction:column;gap:8px;margin-top:9px}
+.ovrow{border:1px solid #dbe6f8;border-radius:10px;padding:9px;background:#f8fbff;position:relative}
+.ovrow.active{border-color:#7fb0f5;box-shadow:0 0 0 2px rgba(11,94,215,.12)}
+.ovhead{display:flex;align-items:center;justify-content:space-between;gap:6px;
+  font-size:11.5px;color:#24508f;font-weight:700;margin-bottom:5px}
+.ovrow .grid3{gap:0 6px}
+.ovrow input{font-size:12px;padding:6px 7px}
+.ovrow .ovtext{width:100%;font-size:12.5px;padding:6px 8px;border:1px solid var(--line);
+  border-radius:7px;margin-top:4px}
+.ovdel{border:none;background:#fde8e7;color:#b42318;border-radius:6px;font-size:11px;
+  padding:3px 7px;cursor:pointer;font-weight:700}
+.ovpick{border:none;background:#e6f7ee;color:#087443;border-radius:6px;font-size:11px;
+  padding:3px 7px;cursor:pointer;font-weight:700}
+.fontinfo{font-size:11.5px;color:var(--muted);margin-top:6px;min-height:16px}
+.results{min-height:560px;padding:18px;position:relative}
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;
+  height:560px;color:var(--muted);text-align:center;gap:14px}
+.empty .glyph{font-size:52px;filter:grayscale(.2)}
+.empty h3{margin:0;color:#31415c;font-size:18px}
+.empty p{margin:0;font-size:13px;line-height:1.8;max-width:420px}
+.loading{position:absolute;inset:0;background:rgba(255,255,255,.9);backdrop-filter:blur(3px);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;
+  border-radius:16px;z-index:10}
+.spinner{width:46px;height:46px;border-radius:50%;border:4px solid #dbe6f8;
+  border-top-color:var(--accent);animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.loading b{font-size:15px}
+.loading small{color:var(--muted)}
+.tabs{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px}
+.tab{padding:7px 13px;border-radius:999px;background:#eef3fb;color:#24508f;
+  font-size:12.5px;font-weight:600;cursor:pointer;border:1px solid transparent}
+.tab.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.pagebar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding-bottom:12px;border-bottom:1px solid var(--line);margin-bottom:14px}
+.pagebar h3{margin:0;font-size:16px}
+.badges{display:flex;gap:6px;flex-wrap:wrap}
+.badge{font-size:11.5px;padding:4px 9px;border-radius:999px;background:#eef3fb;color:#24508f}
+.badge.ok{background:#e6f7ee;color:var(--ok)}
+.badge.bad{background:#fde8e7;color:var(--danger)}
+.viewtabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
+.viewtab{padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:#fff;
+  font-size:12.5px;font-weight:600;color:#34425c;cursor:pointer}
+.viewtab.active{background:#eaf2ff;border-color:#9fc0f0;color:#0b4bb0}
+.viewtab.writing{border-color:#ff8b83;color:#b42318;background:#fff0ef;
+  box-shadow:0 0 0 3px rgba(255,59,48,.12)}
+.viewbox{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#f6f8fb;
+  min-height:520px;display:flex;align-items:center;justify-content:center;padding:14px}
+.viewbox iframe{width:100%;height:76vh;border:none;background:#fff;border-radius:8px}
+.paper-stage{position:relative;flex:0 0 auto;overflow: hidden;background:#fff;
+  border:1px solid #8199bb;border-radius:3px;isolation:isolate;
+  box-shadow:0 0 0 1px rgba(255,255,255,.9),0 8px 22px rgba(17,26,43,.14)}
+.paper-stage img{display:block;max-width:none;max-height:none}
+.paper-stage .bg-layer{position:absolute;left:50%;top:50%;z-index:1;object-fit: fill;
+  pointer-events:none;transform-origin:center center;will-change:transform,width,height;
+  backface-visibility:hidden;image-rendering:auto}
+.paper-stage .bg-box{position:absolute;left:50%;top:50%;z-index:3;display:none;
+  box-sizing:border-box;border:1.5px dashed #2f80ed;background:rgba(47,128,237,.055);
+  pointer-events:none;transform-origin:center center;will-change:transform,width,height}
+.paper-stage.bg-drag .bg-box{display:block}
+.paper-stage .bg-handle{position:absolute;width:13px;height:13px;box-sizing:border-box;
+  background:#fff;border:2px solid #2f80ed;border-radius:3px;pointer-events:auto;
+  touch-action:none;z-index:4;box-shadow:0 1px 4px rgba(17,26,43,.28)}
+.paper-stage .bg-handle[data-handle="n"]{left:50%;top:-7px;transform:translateX(-50%);cursor:ns-resize}
+.paper-stage .bg-handle[data-handle="s"]{left:50%;bottom:-7px;transform:translateX(-50%);cursor:ns-resize}
+.paper-stage .bg-handle[data-handle="e"]{top:50%;right:-7px;transform:translateY(-50%);cursor:ew-resize}
+.paper-stage .bg-handle[data-handle="w"]{top:50%;left:-7px;transform:translateY(-50%);cursor:ew-resize}
+.paper-stage .bg-handle[data-handle="ne"]{top:-7px;right:-7px;cursor:nesw-resize}
+.paper-stage .bg-handle[data-handle="nw"]{top:-7px;left:-7px;cursor:nwse-resize}
+.paper-stage .bg-handle[data-handle="se"]{bottom:-7px;right:-7px;cursor:nwse-resize}
+.paper-stage .bg-handle[data-handle="sw"]{bottom:-7px;left:-7px;cursor:nesw-resize}
+.paper-stage.drag-ready{touch-action:none}
+.paper-stage .gcode-layer{position:absolute;inset:0;z-index:2;width:100%;height:100%;
+  object-fit: fill;background:#fff}
+.paper-stage.bg-composite .gcode-layer{mix-blend-mode: multiply}
+.paper-stage.drag-ready{cursor: grab}
+.paper-stage.drag-ready.dragging{cursor: grabbing}
+.paper-stage.pick-ready{cursor: crosshair}
+.bgpanel{border:1px solid #c9dcfa;border-radius:13px;background:
+  linear-gradient(180deg,#fbfdff,#f1f7ff);margin:0 0 14px;box-shadow:0 5px 16px rgba(11,94,215,.06)}
+.bgpanel>summary{cursor:pointer;list-style:none;padding:11px 14px;font-size:13px;
+  font-weight:700;color:#24508f;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bgpanel>summary::-webkit-details-marker{display:none}
+.bgpanel>summary:before{content:"▾";font-size:11px;transition:.18s}
+.bgpanel:not([open])>summary:before{transform:rotate(-90deg)}
+.bgsum{font-size:11.5px;font-weight:600;color:#5b7195;background:#e8f1ff;
+  border:1px solid #d2e2fb;border-radius:999px;padding:3px 9px;margin-left:auto}
+.bgbody{padding:0 14px 14px}
+.bgrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.bgrow .btn{flex:0 0 auto;font-size:12.5px;padding:8px 11px}
+.bgrow .chk{flex:0 0 auto;padding:7px 9px}
+.bgaxis{margin-top:10px;display:flex;flex-direction:column;gap:7px}
+.bgaxisrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bgaxisrow .bgaxislabel{flex:0 0 82px;font-size:12px;font-weight:700;color:#34425c}
+.bgaxisrow input[type=number]{width:92px;padding:7px 8px;border:1px solid var(--line);
+  border-radius:8px;font:inherit;font-size:13px}
+.bgaxisrow input[type=range]{flex:1 1 160px;min-width:130px;accent-color:#2f80ed}
+.bgaxisrow .live{flex:0 0 64px;text-align:right;font-size:11.5px;color:#5b7195;font-weight:700}
+.bgratio{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+.bgratio .chk{padding:7px 9px;font-size:12.5px}
+.bgratio .bghint{margin:0;padding:0;flex:1 1 260px}
+.bgmodebar{display:flex;gap:7px;margin-top:10px;background:#e7f0fd;padding:4px;border-radius:10px}
+.bgmode{flex:1;border:none;border-radius:8px;padding:8px 9px;font:inherit;font-size:12.5px;
+  font-weight:700;cursor:pointer;background:transparent;color:#24508f;transition:.15s}
+.bgmode.active{background:linear-gradient(120deg,#0b5ed7,#0a4bb0);color:#fff;
+  box-shadow:0 4px 12px rgba(11,94,215,.24)}
+.bgmode:disabled{opacity:.45;cursor:not-allowed}
+.bghint{font-size:11.5px;color:#66758e;line-height:1.6;margin-top:7px;min-height:17px}
+.bghint.warn{color:#8a4b00;background:#fff6e6;border:1px solid #f3d19a;
+  border-radius:8px;padding:6px 8px}
+.bggrid{display:grid;grid-template-columns:repeat(4,minmax(82px,1fr));gap:6px 8px;margin-top:8px}
+.bggrid label{font-size:10.5px;color:#5b7195;font-weight:700;display:block;margin-bottom:3px}
+.bggrid input{font-size:12px;padding:7px 8px;font-variant-numeric:tabular-nums}
+.bgzoom{display:flex;align-items:center;gap:8px;margin-top:8px}
+.bgzoom input[type=range]{flex:1}
+.bgzoom span{font-size:11.5px;color:#24508f;font-weight:700;min-width:54px;text-align:right;
+  font-variant-numeric:tabular-nums}
+.bgquick{display:flex;gap:7px;flex-wrap:wrap;margin-top:8px}
+.bgquick .btn{font-size:12px;padding:7px 10px;flex:1;min-width:104px}
+.statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:9px;margin-top:14px}
+.stat{background:#f7f9fd;border:1px solid #e6ebf4;border-radius:10px;padding:10px 12px}
+.stat .k{font-size:11px;color:var(--muted);margin-bottom:4px}
+.stat .v{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.msg{padding:11px 13px;border-radius:10px;font-size:13px;margin-bottom:12px;display:none}
+.msg.err{display:block;background:#fde8e7;color:#8f1d15;border:1px solid #f5b5af}
+.msg.ok{display:block;background:#e6f7ee;color:#075e37;border:1px solid #b6e6cd}
+.device{grid-column:1 / -1;padding:18px}
+.devhead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.devhead h2{margin:0;font-size:16px;display:flex;align-items:center;gap:8px}
+.devbadge{font-size:12px;font-weight:700;padding:5px 12px;border-radius:999px;
+  background:#eef3fb;color:#24508f;border:1px solid #d5e2f7;white-space:nowrap}
+.devbadge.on{background:#e6f7ee;color:#087443;border-color:#b6e6cd}
+.devbadge.busy{background:#fff4e5;color:#8a4b00;border-color:#f3d19a}
+.devbadge.err{background:#fde8e7;color:#b42318;border-color:#f5b5af}
+.devgrid{display:grid;grid-template-columns:1.05fr 1.05fr 1.2fr;gap:16px}
+.devcol{background:#f8fafd;border:1px solid #e4eaf4;border-radius:12px;padding:14px;min-width:0}
+.devcol h3{margin:0 0 8px;font-size:14px;color:#26344d}
+.devcol h3:not(:first-child){margin-top:16px;padding-top:12px;border-top:1px dashed var(--line)}
+.jogpad{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
+.jogpad .btn{padding:9px 0}
+.machsettings{margin-top:10px;padding:10px;border:1px solid #d5e2f7;border-radius:10px;
+  background:#fff;box-shadow:0 3px 10px rgba(11,94,215,.05)}
+.machsettings .grid3{margin-top:0}
+.axisbar{margin-top:9px;padding:9px 11px;border:1px dashed #7fb0f5;border-radius:9px;
+  background:linear-gradient(180deg,#f3f8ff,#eaf2ff);color:#174ea6;font-size:12px;
+  font-weight:700;line-height:1.6;cursor:pointer;transition:.15s}
+.axisbar:hover{border-color:#0b5ed7;box-shadow:0 0 0 2px rgba(11,94,215,.12)}
+.axisbar .arrow{float:right;font-weight:800;color:#0b5ed7}
+.devbtns{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:9px}
+.devbtns .btn{font-size:12px;padding:8px 6px}
+.speedgrid{display:grid;grid-template-columns:repeat(5,1fr);gap:0 10px}
+.speedgrid input{font-variant-numeric:tabular-nums}
+.speed-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.speed-actions .btn{flex:1;min-width:150px;font-size:12.5px}
+.speed-live{font-size:12px;color:#24508f;background:#eef5ff;border:1px solid #c9dcfa;
+  border-radius:8px;padding:7px 9px;margin-top:9px;line-height:1.65;
+  font-variant-numeric:tabular-nums}
+.presetbar{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:9px}
+.presetbar .presetlabel{font-size:12px;color:var(--muted);font-weight:700}
+.presetbar .btn{font-size:12px;padding:6px 10px}
+.inkbadge{display:inline-block;margin:0 0 8px;padding:5px 10px;border-radius:999px;
+  background:#e8f8ee;color:#087443;border:1px solid #b7e4c9;font-size:12.5px;font-weight:700;
+  font-variant-numeric:tabular-nums}
+.live-wrap{background:#0d1726;border-radius:12px;padding:10px;display:flex;
+  flex-direction:column;gap:8px}
+.live-hud{background:#101f35;color:#dbe7ff;border:1px solid #29456e;border-radius:9px;
+  padding:8px 11px;font-size:12.5px;line-height:1.6;font-variant-numeric:tabular-nums;
+  display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center}
+.live-hud b{color:#fff}
+.live-hud .live-dot{display:inline-block;width:9px;height:9px;border-radius:50%;
+  background:#ff3b30;box-shadow:0 0 0 4px rgba(255,59,48,.18);animation:livePulse 1.1s infinite}
+@keyframes livePulse{0%,100%{opacity:1}50%{opacity:.25}}
+.live-canvas-box{position:relative;background:#fff;border-radius:8px;overflow:auto;
+  display:flex;justify-content:center;align-items:flex-start;padding:10px}
+.live-canvas-box canvas{display:block;border:1px solid #8199bb;border-radius:3px;
+  box-shadow:0 8px 22px rgba(0,0,0,.35);background:#fff;max-width:100%}
+.live-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:#9fb6d8;
+  padding:0 4px}
+.live-legend i{display:inline-block;width:18px;height:0;border-top:2px solid;vertical-align:middle;
+  margin-right:5px}
+.live-msg{color:#c9d7f1;font-size:12.5px;padding:10px;background:#101f35;border-radius:8px}
+.btn.danger{background:linear-gradient(120deg,#d92d20,#b42318);color:#fff;
+  box-shadow:0 6px 16px rgba(185,28,28,.3)}
+.btn.danger:hover{filter:brightness(1.06)}
+.progresswrap{margin-top:12px}
+.progressbar{height:14px;border-radius:999px;background:#e3e9f3;overflow:hidden}
+.progressbar>div{height:100%;width:0;border-radius:999px;
+  background:linear-gradient(90deg,#0b5ed7,#00a86b);transition:width .2s}
+.progressmeta{display:flex;justify-content:space-between;gap:8px;font-size:12px;
+  color:var(--muted);margin-top:6px;font-variant-numeric:tabular-nums}
+.convert-progress{display:none;margin-top:13px;padding:13px 14px;border:1px solid #c9dcfa;
+  border-radius:12px;background:linear-gradient(180deg,#f8fbff,#eef5ff);
+  box-shadow:0 6px 18px rgba(11,94,215,.08)}
+.convert-progress.on{display:block}
+.convert-progress.main{margin:0 0 16px}
+.convert-progress.err{border-color:#f0aaa4;background:linear-gradient(180deg,#fff7f6,#fdeceb);
+  box-shadow:0 6px 18px rgba(180,35,24,.10)}
+.cp-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;
+  margin-bottom:8px;font-size:12.5px;font-weight:700;color:#24508f}
+.cp-head .pct{font-size:21px;line-height:1;font-weight:800;color:#0b5ed7;
+  font-variant-numeric:tabular-nums}
+.convert-progress.err .cp-head{color:#b42318}
+.convert-progress.err .cp-head .pct{color:#b42318}
+.cp-bar{height:13px;border-radius:999px;background:#dde7f5;overflow:hidden;
+  box-shadow:inset 0 1px 2px rgba(16,27,48,.10)}
+.cp-bar>div{height:100%;width:0;border-radius:999px;
+  background:linear-gradient(90deg,#0b5ed7,#00a86b);transition:width .28s ease}
+.convert-progress.err .cp-bar>div{background:linear-gradient(90deg,#d92d20,#f06a5c)}
+.cp-meta{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  margin-top:8px;font-size:12px;color:#45597a;line-height:1.55}
+.cp-meta .stage{flex:1;min-width:170px;font-weight:600}
+.cp-meta .page,.cp-meta .time{font-variant-numeric:tabular-nums;color:#66758e;white-space:nowrap}
+.devcmdline{font-family:Consolas,"Cascadia Mono",monospace;font-size:12px;background:#0f172a;
+  color:#d6e4ff;padding:7px 9px;border-radius:8px;margin-top:9px;min-height:32px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.waitbanner{display:none;align-items:center;justify-content:space-between;gap:10px;
+  flex-wrap:wrap;background:#fff7e8;border:1px solid #f3d19a;border-radius:10px;
+  padding:10px 12px;margin-top:12px}
+.waitbanner.on{display:flex}
+.waitbanner b{font-size:12.5px;color:#8a4b00;line-height:1.55;font-weight:600}
+.devlog{height:236px;overflow:auto;background:#0f172a;border-radius:10px;padding:8px 10px;
+  font-family:Consolas,"Cascadia Mono",monospace;font-size:11.5px;line-height:1.65;
+  color:#c9d6ea}
+.devlog .ln{white-space:pre-wrap;word-break:break-all}
+.devlog .tx{color:#7fc4ff}
+.devlog .rx{color:#9fe6b8}
+.devlog .warn{color:#ffd68a}
+.devlog .error{color:#ff9b93}
+.devmeta{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.85}
+footer{text-align:center;color:#7b889e;font-size:12px;padding:0 20px 24px}
+.scalebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 12px;margin:10px 0;border:1px solid #d2e2fb;border-radius:11px;background:linear-gradient(180deg,#fbfdff,#f1f7ff);font-size:12.5px}
+.scalebar .sclabel{font-weight:700;color:#24508f;white-space:nowrap}
+.scalebar input[type=number]{width:76px;padding:5px 7px;font-size:12.5px;font-variant-numeric:tabular-nums}
+.scalebar input[type=range]{flex:1 1 120px;min-width:100px;accent-color:var(--accent)}
+.scalebar .btn{padding:5px 9px;font-size:12px}
+.elemtoolbar{border:1px solid #c9dcfa;border-radius:11px;background:linear-gradient(180deg,#fbfdff,#f3f8ff);padding:9px 12px;margin:0 0 10px;display:flex;flex-direction:column;gap:7px}
+.elemtoolbar .etrow{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.elemtoolbar .btn{padding:6px 10px;font-size:12px}
+.elemtoolbar .chk{padding:5px 8px;font-size:12px}
+.elemtoolbar .etinfo{flex:1 1 220px;font-size:12px;color:#2c3e5e;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.elemtoolbar .etpill{font-size:11.5px;font-weight:700;color:#1b3a6b;background:#e8f1ff;border:1px solid #cfe0fb;border-radius:999px;padding:2px 8px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.elemkind{font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;background:#e8f1ff;color:#1d4ed8;white-space:nowrap}
+.elemkind.formula{background:#f3e8ff;color:#7e22ce}
+.elemkind.vector{background:#e6f7ee;color:#087443}
+.elemkind.image{background:#fff3e0;color:#b45309}
+.paper-stage .elem-overlay{position:absolute;inset:0;z-index:5;pointer-events:none;touch-action:none}
+.paper-stage.elem-pick .elem-overlay{pointer-events:auto}
+.paper-stage .elem-box{position:absolute;box-sizing:border-box;border:1.5px dashed rgba(11,94,215,.60);background:rgba(11,94,215,.04);border-radius:2px;pointer-events:auto;cursor:move;touch-action:none;user-select:none}
+.paper-stage .elem-box:hover{border-color:#0b5ed7;background:rgba(11,94,215,.12)}
+.paper-stage .elem-box.active{border:2px solid #d61e1e;background:rgba(214,30,30,.10);box-shadow:0 0 0 2px rgba(214,30,30,.18);z-index:8}
+.paper-stage .elem-box.dragging{border-style:solid;background:rgba(214,30,30,.16);z-index:10}
+.paper-stage .elem-box.off{border-style:dotted;border-color:rgba(120,130,145,.65);background:rgba(120,130,145,.10)}
+.paper-stage .elem-box .elem-tag{position:absolute;left:0;top:-20px;font-size:10.5px;line-height:15px;padding:1px 6px;border-radius:4px;background:#0b5ed7;color:#fff;white-space:nowrap;display:none;pointer-events:auto;align-items:center;gap:5px;box-shadow:0 2px 6px rgba(17,26,43,.22)}
+.paper-stage .elem-box.active .elem-tag,.paper-stage .elem-box:hover .elem-tag,.paper-stage .elem-box.dragging .elem-tag{display:inline-flex}
+.paper-stage .elem-box.active .elem-tag,.paper-stage .elem-box.dragging .elem-tag{background:#d61e1e}
+.paper-stage .elem-hide-btn{border:none;background:rgba(255,255,255,.22);color:#fff;border-radius:3px;font-size:10.5px;line-height:13px;padding:0 4px;cursor:pointer;font-weight:700}
+.paper-stage .elem-hide-btn:hover{background:rgba(255,255,255,.38)}
+.paper-stage .elem-handle{position:absolute;width:11px;height:11px;box-sizing:border-box;background:#fff;border:2px solid #d61e1e;border-radius:2px;pointer-events:auto;touch-action:none;z-index:11;box-shadow:0 1px 4px rgba(17,26,43,.30)}
+.paper-stage .elem-handle[data-ehandle="nw"]{left:-6px;top:-6px;cursor:nwse-resize}
+.paper-stage .elem-handle[data-ehandle="ne"]{right:-6px;top:-6px;cursor:nesw-resize}
+.paper-stage .elem-handle[data-ehandle="sw"]{left:-6px;bottom:-6px;cursor:nesw-resize}
+.paper-stage .elem-handle[data-ehandle="se"]{right:-6px;bottom:-6px;cursor:nwse-resize}
+.paper-stage .elem-group-box{position:absolute;box-sizing:border-box;border:2px dashed #7c3aed;background:rgba(124,58,237,.05);border-radius:3px;z-index:9;pointer-events:none}
+.paper-stage .elem-group-box .elem-group-tag{position:absolute;left:0;top:-22px;font-size:10.5px;line-height:16px;padding:1px 7px;border-radius:4px;background:#7c3aed;color:#fff;white-space:nowrap;box-shadow:0 2px 6px rgba(17,26,43,.22)}
+.paper-stage .elem-group-box .elem-handle{border-color:#7c3aed;pointer-events:auto}
+.paper-stage .elem-marquee{position:absolute;box-sizing:border-box;border:1.5px solid #0b5ed7;background:rgba(11,94,215,.14);border-radius:2px;pointer-events:none;z-index:12}
+.elembatchbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:6px;border-top:1px dashed #d6e4fa}
+.elembatchbar input[type=number]{width:70px;padding:4px 7px;font-size:12px;font-variant-numeric:tabular-nums}
+@media(max-width:1050px){
+  main{grid-template-columns:1fr}
+  .results{min-height:420px}.empty{height:380px}
+  .devgrid{grid-template-columns:1fr}
+  .speedgrid{grid-template-columns:repeat(2,1fr)}
+}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Hybrid PDF Plotter · 中文工作台</h1>
+    <p>混合 PDF → 单线手写体 → GRBL 写字机器人 · M3 写前仿真 + M4 USB 直发</p>
+  </div>
+  <div class="meta">
+    <span>374 个 .tfont 字库</span>
+    <span>G-code 反解析</span>
+    <span>mock:grbl 无硬件演练</span>
+    <span>零 CDN · 本地运行</span>
+  </div>
+</header>
+<main>
+  <section class="panel form">
+    <div class="modebar">
+      <button class="modetab active" data-mode="pdf" type="button">📄 PDF 混合转换</button>
+      <button class="modetab" data-mode="text" type="button">✍ 手动输入文字</button>
+    </div>
+
+    <div id="pdfSourceBlock">
+      <h2>① 选择源文档</h2>
+      <div class="drop" id="drop">
+        <input type="file" id="pdfFile" accept="application/pdf,.pdf">
+        <div class="big">📄</div>
+        <b>点击或拖拽 PDF 到此处</b>
+        <small id="fileLabel">尚未选择文件</small>
+      </div>
+      <div class="row">
+        <button class="btn ghost" id="useSample" type="button">▶ 加载内置示例 PDF</button>
+      </div>
+      <div class="hint">示例文件：samples/demo_mixed_report.pdf（3 页，含流程图 / 表格 / 公式 / 嵌入图）</div>
+    </div>
+
+    <h2>② 手写字库</h2>
+    <label class="f">搜索字库</label>
+    <input type="text" id="fontSearch" placeholder="输入关键词筛选，例如 如果梦 / 真迹 / xiongzai">
+    <label class="f">选择字库（默认推荐第 1 名）</label>
+    <select id="fontSelect"></select>
+    <div class="fontinfo" id="fontInfo">正在读取字库清单…</div>
+
+    <h2>③ 书写参数</h2>
+    <label class="f">手写自然抖动 <b id="jitterVal">0.35</b></label>
+    <input type="range" id="jitter" min="0" max="1" step="0.01" value="0.35">
+    <label class="f">字距倍率 <b id="charSpacingVal">1.15</b></label>
+    <input type="range" id="charSpacing" min="0.80" max="1.60" step="0.01" value="1.15">
+    <div class="hint">放宽汉字间距；若超过行宽会自动回调，绝不压出表格 / 流程图框。</div>
+    <label class="f">汉字最小步进（em 比例） <b id="cjkMinVal">0.85</b></label>
+    <input type="range" id="cjkMin" min="0.50" max="1.20" step="0.01" value="0.85">
+
+    <div id="pdfFilterBlock">
+      <div class="switch"><span>去除虚线框</span><label class="toggle"><input type="checkbox" id="removeDashed" checked><span></span></label></div>
+      <div class="switch"><span>去除浅底纹</span><label class="toggle"><input type="checkbox" id="removeLight" checked><span></span></label></div>
+      <div class="switch"><span>去除页脚</span><label class="toggle"><input type="checkbox" id="removeFooter" checked><span></span></label></div>
+      <div class="switch"><span>移除留白占位符</span><label class="toggle"><input type="checkbox" id="removePlaceholders"><span></span></label></div>
+      <label class="f">页码范围（留空 = 全部）</label>
+      <input type="text" id="pages" placeholder="例如 1,2 或 1-3">
+
+      <h2>✍ 手动补字 / 填空标注</h2>
+      <div class="hint">开启“移除留白占位符”后，在下方添加实测数据；生成后切到
+        <b>原 PDF 叠合图</b>，用鼠标点击即可自动填入当前页精确 X/Y 坐标。</div>
+      <div class="ovlist" id="overlayList"></div>
+      <div class="row">
+        <button class="btn ghost" id="overlayAdd" type="button">＋ 添加补字条目</button>
+        <button class="btn ghost" id="overlayClear" type="button">清空补字</button>
+      </div>
+    </div>
+
+    <div id="textMode" style="display:none">
+      <h2>✍ 手动输入文字</h2>
+      <textarea id="editorText" placeholder="在此输入或粘贴任意文字，支持多段落、换行、中英数混合与符号…"></textarea>
+      <div class="row">
+        <button class="btn ghost" id="fillSampleText" type="button">填入示例文本</button>
+        <button class="btn ghost" id="clearText" type="button">清空</button>
+      </div>
+      <div class="hint" id="textStats">0 字 · 0 行</div>
+      <div class="grid2">
+        <div><label class="f">字号 (mm)</label><input type="number" id="fontSize" value="5.5" step="0.1" min="1"></div>
+        <div><label class="f">行距倍率</label><input type="number" id="lineSpacing" value="1.6" step="0.05" min="0.8"></div>
+      </div>
+      <div class="grid2">
+        <div><label class="f">对齐方式</label>
+          <select id="align"><option value="left" selected>左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select>
+        </div>
+        <div><label class="f">纸张</label>
+          <select id="paperSize"><option value="210x297" selected>A4 210×297</option><option value="148x210">A5 148×210</option><option value="216x279">Letter 216×279</option></select>
+        </div>
+      </div>
+      <div class="grid2">
+        <div><label class="f">左边距 (mm)</label><input type="number" id="marginLeft" value="15" step="1" min="0"></div>
+        <div><label class="f">右边距 (mm)</label><input type="number" id="marginRight" value="15" step="1" min="0"></div>
+        <div><label class="f">上边距 (mm)</label><input type="number" id="marginTop" value="15" step="1" min="0"></div>
+        <div><label class="f">下边距 (mm)</label><input type="number" id="marginBottom" value="15" step="1" min="0"></div>
+      </div>
+      <label class="chk" style="margin-top:9px"><input type="checkbox" id="drawRuledLines"> 绘制横格线</label>
+    </div>
+
+    <h2>④ GRBL Z 轴与速度参数</h2>
+    <div class="grid2">
+      <div><label class="f">z_up (mm)</label><input type="number" id="zUp" value="0" step="0.1"></div>
+      <div><label class="f">z_down (mm)</label><input type="number" id="zDown" value="2" step="0.1"></div>
+      <div><label class="f">z_speed (mm/min)</label><input type="number" id="zSpeed" value="5000" step="100"></div>
+      <div><label class="f">feed_rate (mm/min)</label><input type="number" id="feedRate" value="3000" step="100"></div>
+      <div><label class="f">rapid_rate (mm/min)</label><input type="number" id="rapidRate" value="6000" step="100"></div>
+      <div><label class="f">dwell_down (s)</label><input type="number" id="dwellDown" value="0.06" step="0.01"></div>
+    </div>
+    <div class="presetbar" id="leftSpeedPresets">
+      <span class="presetlabel">一键速度预设：</span>
+      <button class="btn ghost" data-speed-preset="fine" type="button">精细慢速 (1500/3000)</button>
+      <button class="btn ghost" data-speed-preset="standard" type="button">标准快速 (3000/6000)</button>
+      <button class="btn ghost" data-speed-preset="turbo" type="button">极速 (6000/12000)</button>
+    </div>
+    <div class="axisbar" id="axisHintLeft" role="button" tabindex="0"
+         title="点击平滑滚动到下方「USB 写字机连接与机器设置 · 机器设置（轴向映射与默认参数）」">
+      机器轴向：ORIGIN=TOP_LEFT | FLIP: X=OFF Y=OFF | SWAP=OFF（前往下方「机器设置」调整并点动测试）
+      <span class="arrow">↓</span>
+    </div>
+    <div class="hint">勾选下方的翻转/交换后<b>立即实时生效</b>：点动测试、走框巡边、校准卡与 PDF/文字生成共用同一套轴向映射。</div>
+
+    <button class="btn primary big" id="generate" type="button">⚙ 生成并仿真预览</button>
+    <div class="convert-progress" id="cpLeft" aria-live="polite">
+      <div class="cp-head"><span>实时转换进度</span><span class="pct" id="cpLeftPct">0.0%</span></div>
+      <div class="cp-bar"><div id="cpLeftFill"></div></div>
+      <div class="cp-meta">
+        <span class="stage" id="cpLeftStage">等待开始…</span>
+        <span class="page" id="cpLeftPage">—</span>
+        <span class="time" id="cpLeftTime">已用 0.0s</span>
+      </div>
+    </div>
+    <button class="btn ghost big" id="calibrate" type="button" style="margin-top:9px">📐 生成 Z 轴校准卡</button>
+    <div class="hint">转换在本地完成，不会上传到任何服务器；3 页通常需要数秒。</div>
+  </section>
+
+  <section class="panel results" id="results">
+    <div class="convert-progress main" id="cpMain" aria-live="polite">
+      <div class="cp-head"><span>PDF → 单线手写体 → G-code 预览</span><span class="pct" id="cpMainPct">0.0%</span></div>
+      <div class="cp-bar"><div id="cpMainFill"></div></div>
+      <div class="cp-meta">
+        <span class="stage" id="cpMainStage">等待开始…</span>
+        <span class="page" id="cpMainPage">—</span>
+        <span class="time" id="cpMainTime">已用 0.0s</span>
+      </div>
+    </div>
+
+    <details class="bgpanel" id="bgPanel" open>
+      <summary>🧻 自定义背景（套打参考，不写入 G-code）
+        <span class="bgsum" id="bgSummary">未导入背景</span>
+      </summary>
+      <div class="bgbody">
+        <div class="bgrow">
+          <button class="btn ghost primary" id="bgUploadBtn" type="button">导入背景图 / PDF</button>
+          <input type="file" id="bgFile" accept=".png,.jpg,.jpeg,.webp,.bmp,.pdf,image/png,image/jpeg,image/webp,image/bmp,application/pdf" style="display:none">
+          <label class="chk"><input type="checkbox" id="bgEnabled"> 显示背景</label>
+          <button class="btn ghost" id="bgClear" type="button">清除背景</button>
+        </div>
+        <div class="bgmodebar">
+          <button class="bgmode" id="bgDragMode" type="button" aria-pressed="false" disabled title="拖动背景模式：拖动 8 个手柄自由拉伸，拖动选框内部平移">✋ 拖动/拉伸背景模式</button>
+          <button class="bgmode active" id="bgPickMode" type="button" aria-pressed="true">📍 点图取坐标补字</button>
+        </div>
+        <div class="bghint" id="bgTip">导入作业本纸、实验报告空白表单的图片或 PDF 第 1 页，作为屏幕套打参考；背景不会进入 .gcode 落笔路径。</div>
+        <div class="bggrid">
+          <div><label for="bgOffsetX">X 偏移 (mm)</label><input type="number" id="bgOffsetX" value="0" step="0.1" disabled></div>
+          <div><label for="bgOffsetY">Y 偏移 (mm)</label><input type="number" id="bgOffsetY" value="0" step="0.1" disabled></div>
+          <div><label for="bgScalePct">统一等比 (%)</label><input type="number" id="bgScalePct" value="100" step="1" min="0.01" disabled></div>
+          <div><label for="bgOpacityPct">不透明度 (%)</label><input type="number" id="bgOpacityPct" value="55" step="1" min="0" max="100" disabled></div>
+        </div>
+        <div class="bgaxis">
+          <div class="bgaxisrow">
+            <span class="bgaxislabel">X 拉伸 (%)</span>
+            <input type="number" id="bgScaleXPct" value="100" step="1" min="0.01" disabled>
+            <input type="range" id="bgScaleXRange" min="1" max="500" step="1" value="100" disabled>
+            <span class="live" id="bgScaleXLive">100%</span>
+          </div>
+          <div class="bgaxisrow">
+            <span class="bgaxislabel">Y 拉伸 (%)</span>
+            <input type="number" id="bgScaleYPct" value="100" step="1" min="0.01" disabled>
+            <input type="range" id="bgScaleYRange" min="1" max="500" step="1" value="100" disabled>
+            <span class="live" id="bgScaleYLive">100%</span>
+          </div>
+        </div>
+        <div class="bgratio">
+          <label class="chk"><input type="checkbox" id="bgLockAspect"> 锁定宽高比</label>
+          <div class="bghint">不勾选即可沿 X / Y 轴独立自由拉伸；勾选或按住 Shift 拖角手柄时等比联动。</div>
+        </div>
+        <div class="bgquick">
+          <button class="btn ghost" id="bgStretchFill" type="button" disabled>↔ 拉伸铺满纸张</button>
+          <button class="btn ghost" id="bgFitWidth" type="button" disabled>适应纸宽</button>
+          <button class="btn ghost" id="bgCover" type="button" disabled>居中铺满</button>
+          <button class="btn ghost" id="bgReset" type="button" disabled>重置位置</button>
+        </div>
+      </div>
+    </details>
+
+    <div class="empty" id="empty">
+      <div class="glyph">✍️</div>
+      <h3>等待生成</h3>
+      <p>上传 PDF 或加载内置示例，选择字库与参数后点击“生成并仿真预览”。<br>
+      每页会产出纸面成稿图、原 PDF 叠合图、刀路诊断图与可交互的书写回放。</p>
+    </div>
+    <div id="content" style="display:none">
+      <div id="msg" class="msg"></div>
+      <div class="pagebar">
+        <div class="tabs" id="pageTabs"></div>
+        <div class="badges" id="pageBadges"></div>
+      </div>
+      <div class="viewtabs" id="viewTabs">
+        <button class="viewtab active" data-view="paper">纸面成稿图</button>
+        <button class="viewtab" data-view="overlay">原 PDF 叠合图</button>
+        <button class="viewtab" data-view="toolpath">刀路诊断图</button>
+        <button class="viewtab" data-view="html">交互式书写回放</button>
+        <button class="viewtab live-tab" data-view="live">🔴 实时写字进度</button>
+      </div>
+      <div class="scalebar" id="scaleBar">
+        <span class="sclabel">📐 整页等比例缩放 (%)</span>
+        <input type="number" id="contentScalePct" value="100" step="1" min="1" title="整页内容等比例缩放百分比，修改后立即重算 G-code 与预览">
+        <input type="range" id="contentScaleRange" min="10" max="250" step="1" value="100">
+        <button class="btn ghost" type="button" data-scale-preset="50">50%</button>
+        <button class="btn ghost" type="button" data-scale-preset="75">75%</button>
+        <button class="btn ghost" type="button" data-scale-preset="100">100%</button>
+        <button class="btn ghost" type="button" data-scale-preset="125">125%</button>
+        <button class="btn ghost" type="button" data-scale-preset="150">150%</button>
+      </div>
+      <div class="elemtoolbar" id="elemPanel" style="display:none">
+        <div class="etrow">
+          <button class="btn ghost primary" id="elemPickToggle" type="button" aria-pressed="true">🧩 框选拖拽元素：开</button>
+          <div class="etinfo" id="elemActiveInfo">空白处拉框批量多选，或按住 Shift/Ctrl 点击多选；拖动框内平移，拖动四角手柄等比例缩放。</div>
+          <span class="bgsum" id="elemSummary">0 个元素</span>
+        </div>
+        <div class="etrow">
+          <button class="btn ghost" id="elemSelectTexts" type="button" title="一键选中本页全部文本元素">全选文字</button>
+          <button class="btn ghost" id="elemSelectAll" type="button" title="一键选中本页全部可见元素">全选全部</button>
+          <button class="btn ghost" id="elemClearSel" type="button" disabled>取消选区</button>
+          <button class="btn ghost" id="elemToggleHide" type="button" disabled>👁 隐藏/恢复选中</button>
+          <button class="btn ghost" id="elemResetOne" type="button" disabled>↺ 重置选中</button>
+          <button class="btn primary" id="elemApply" type="button">✓ 应用修改重绘</button>
+          <button class="btn ghost" id="elemReset" type="button">↺ 重置本页全部</button>
+          <label class="chk"><input type="checkbox" id="elemAutoApply" checked> 松手自动重绘</label>
+          <label class="chk"><input type="checkbox" id="elemShowHidden"> 显示已隐藏框</label>
+        </div>
+        <div class="elembatchbar" id="elemBatchBar">
+          <span style="font-size:12px;font-weight:700;color:#24508f">🔍 批量缩放选中项：</span>
+          <button class="btn ghost" type="button" data-batch-mul="0.9" disabled>−10%</button>
+          <button class="btn ghost" type="button" data-batch-mul="1.1" disabled>+10%</button>
+          <button class="btn ghost" type="button" data-batch-mul="1.2" disabled>+20%</button>
+          <button class="btn ghost" type="button" data-batch-mul="1.5" disabled>+50%</button>
+          <span style="font-size:12px;color:#5b7195;margin-left:4px">设为倍率(%)</span>
+          <input type="number" id="elemBatchScalePct" value="120" step="5" min="15" max="800" disabled>
+          <button class="btn ghost primary" id="elemBatchScaleApply" type="button" disabled>✓ 批量缩放</button>
+          <label class="chk" title="勾选时以选区联合框左上角为锚点同步放大间距，避免多行放大后重叠；取消勾选时每个元素在各自原地缩放"><input type="checkbox" id="elemBatchGroupAnchor" checked> 整体间距联动</label>
+        </div>
+      </div>
+      <div class="viewbox" id="viewbox"></div>
+      <div class="statgrid" id="statgrid"></div>
+      <div class="actions" id="pageActions"></div>
+    </div>
+    <div class="loading" id="loading" style="display:none">
+      <div class="spinner"></div>
+      <b>正在转换并反解析 G-code…</b>
+      <small>首次加载字库可能稍慢，请稍候</small>
+    </div>
+  </section>
+
+  <section class="panel device" id="devicePanel">
+    <div class="devhead">
+      <h2>⑤ USB 写字机连接与机器设置（轴向映射 · 直发控制）</h2>
+      <span class="devbadge" id="devBadge">未连接</span>
+    </div>
+    <div class="devgrid">
+      <div class="devcol">
+        <h3>串口连接</h3>
+        <label class="f">串口（USB / CH340 自动置顶，mock:grbl 为无硬件仿真）</label>
+        <div class="row">
+          <select id="devPort"></select>
+          <button class="btn ghost" id="devRefresh" type="button" title="刷新串口列表">⟳ 刷新</button>
+        </div>
+        <div class="grid2">
+          <div><label class="f">波特率</label>
+            <select id="devBaud"><option>115200</option><option>250000</option><option>57600</option><option>9600</option></select>
+          </div>
+          <div><label class="f">仿真行延时 (s)</label>
+            <input type="number" id="devMockDelay" value="0.002" step="0.001" min="0" max="1">
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn primary" id="devConnect" type="button">连接</button>
+          <button class="btn ghost" id="devDisconnect" type="button" disabled>断开</button>
+        </div>
+        <div class="hint" id="devPortHint">正在读取串口…</div>
+        <div class="hint">真实机器连接前请先关闭奎享雕刻 / Candle 等占用串口的软件；首次调试建议先用 mock:grbl 演练。</div>
+
+        <h3>点动对零</h3>
+        <div class="grid2">
+          <div><label class="f">XY 步长 (mm)</label>
+            <select id="devStepXY"><option>0.5</option><option selected>1</option><option>5</option><option>10</option><option>25</option></select>
+          </div>
+          <div><label class="f">Z 步长 (mm)</label>
+            <select id="devStepZ"><option>0.2</option><option selected>0.5</option><option>1</option><option>2</option></select>
+          </div>
+        </div>
+        <div class="jogpad">
+          <button class="btn ghost" data-jog="y+" type="button">Y+</button>
+          <button class="btn ghost" data-jog="x-" type="button">X−</button>
+          <button class="btn ghost" data-jog="z+" type="button">Z+</button>
+          <button class="btn ghost" data-jog="x+" type="button">X+</button>
+          <button class="btn ghost" data-jog="y-" type="button">Y−</button>
+          <button class="btn ghost" data-jog="z-" type="button">Z−</button>
+        </div>
+
+        <h3 id="machineSettings">机器设置（轴向映射与默认参数）</h3>
+        <div class="machsettings">
+          <div class="grid3">
+            <label class="chk"><input type="checkbox" id="flipX"> 翻转 X 轴</label>
+            <label class="chk"><input type="checkbox" id="flipY"> 翻转 Y 轴</label>
+            <label class="chk"><input type="checkbox" id="swapXY"> 交换 X/Y</label>
+          </div>
+          <div class="grid2" style="margin-top:9px">
+            <div>
+              <label class="f" for="pageOrigin">原点位置（四角）</label>
+              <select id="pageOrigin">
+                <option value="top_left" selected>左上角 (top_left)</option>
+                <option value="top_right">右上角 (top_right)</option>
+                <option value="bottom_left">左下角 (bottom_left)</option>
+                <option value="bottom_right">右下角 (bottom_right)</option>
+              </select>
+            </div>
+            <div>
+              <label class="f" for="originReference">原点参照基准</label>
+              <select id="originReference">
+                <option value="page" selected>页面边界四角 (page)</option>
+                <option value="ink_bounds">字边界四角 (ink_bounds)</option>
+              </select>
+            </div>
+          </div>
+          <div class="hint">「页面边界」以整张纸四角为 (0,0)；「字边界」以文字紧致外接框四角为 (0,0)（例如对笔尖放在写字区左上角时选「左上角 + 字边界」）。</div>
+          <div class="hint" id="axisHint">当前轴向：ORIGIN=TOP_LEFT | FLIP: X=OFF Y=OFF | SWAP=OFF</div>
+          <div class="hint">勾选/取消后<b>立即实时生效</b>（不断串口、无需先保存）：马上点上面的 X+ / Y+ 即可验证方向。</div>
+          <button class="btn ghost big" id="saveProfile" type="button" style="margin-top:9px">💾 保存为默认机器参数</button>
+          <div class="hint" id="profileHint">保存 Z 轴、速度与轴向翻转，写回 config/machine_profile.yaml，重启后依然生效。</div>
+          <div class="hint" id="axesLiveHint">轴向实时同步：等待操作…</div>
+        </div>
+        <div class="devbtns">
+          <button class="btn ghost" data-devcmd="pen_up" type="button">测试抬笔</button>
+          <button class="btn ghost" data-devcmd="pen_down" type="button">测试落笔</button>
+          <button class="btn ghost" data-devcmd="zero" type="button">设为原点 G92 (XYZ)</button>
+          <button class="btn ghost" data-devcmd="zero_z" type="button">仅设 Z0 (G92 Z0)</button>
+          <button class="btn ghost" data-devcmd="home" type="button">抬笔回原点</button>
+          <button class="btn ghost" data-devcmd="unlock" type="button">解锁 $X</button>
+          <button class="btn ghost" data-devcmd="trace" type="button">抬笔走框巡边</button>
+        </div>
+        <div class="hint" id="traceInkHint">当前页文字边界：生成预览后显示（巡边严格按 ink_bounds 走文字紧致外接框）</div>
+      </div>
+
+      <div class="devcol">
+        <h3>发送控制</h3>
+        <label class="chk" style="margin-bottom:9px" title="点击发送预览页时，自动先发送 G92 X0 Y0 Z0 将当前笔尖位置设为起始原点">
+          <input type="checkbox" id="devAutoZero" checked> 发送前自动设当前位置为 XYZ 原点 (G92)
+        </label>
+        <button class="btn primary" id="devSendPage" type="button" disabled>发送当前预览页</button>
+        <button class="btn ghost" id="devSendAll" type="button" style="margin-top:8px" disabled>批量发送全部页（换纸暂停）</button>
+        <button class="btn ghost" id="devSendCal" type="button" style="margin-top:8px" disabled>发送 Z 轴校准卡（60×60）</button>
+        <button class="btn ghost" id="devOpenLive" type="button" style="margin-top:8px">🔴 打开实时写字进度</button>
+        <div class="waitbanner" id="devWaitBanner">
+          <b id="devWaitText">第 1 页已写完并回零，请换好纸后点击【继续写下一页】</b>
+          <button class="btn primary" id="devNextPage" type="button">继续写下一页</button>
+        </div>
+        <div class="progresswrap">
+          <div class="progressbar"><div id="devProgressFill"></div></div>
+          <div class="progressmeta">
+            <span id="devProgressText">未开始</span>
+            <span id="devTimeText">0.0s / 0.0s</span>
+          </div>
+        </div>
+        <div class="devcmdline" id="devCurrentCmd">等待发送…</div>
+        <div class="row">
+          <button class="btn ghost" id="devPause" type="button" disabled>暂停</button>
+          <button class="btn ghost" id="devResume" type="button" disabled>继续</button>
+        </div>
+        <button class="btn danger big" id="devEstop" type="button" disabled>■ 急停 (E-Stop)</button>
+        <div class="hint">急停会写入 GRBL Soft Reset (0x18)，随后自动 $X 解锁并抬笔。换纸后请确认纸张已固定再继续。</div>
+      </div>
+
+      <div class="devcol">
+        <h3>串口收发日志</h3>
+        <div class="devlog" id="devLog"><div class="ln">尚未连接。</div></div>
+        <label class="f">手动发送单行 G-code</label>
+        <div class="row">
+          <input type="text" id="devCommand" placeholder="例如 G0 Z5 / $X / ?">
+          <button class="btn ghost" id="devSendCmd" type="button">发送</button>
+        </div>
+        <div class="hint" id="devCmdReply">未连接时不可发送。</div>
+        <div class="devmeta" id="devMeta"></div>
+      </div>
+
+      <div class="devcol" style="grid-column:1/-1">
+        <h3>实时调速（无限制）</h3>
+        <div class="hint">所有速度字段都<b>不设任何上下限</b>，也不强制 rapid_rate ≥ feed_rate；
+          仅要求是有限正数。点击【立即应用速度】后，下一行 G-code 立刻使用新 F 值（运行中同样生效）。</div>
+        <div class="speedgrid">
+          <div><label class="f">绘制速度 feed_rate</label><input type="number" id="spFeed" value="3000" step="100" placeholder="任意正数"></div>
+          <div><label class="f">空跑速度 rapid_rate</label><input type="number" id="spRapid" value="6000" step="100" placeholder="任意正数"></div>
+          <div><label class="f">Z 轴速度 z_speed</label><input type="number" id="spZ" value="5000" step="100" placeholder="任意正数"></div>
+          <div><label class="f">点动速度 jog_speed</label><input type="number" id="spJog" value="6000" step="100" placeholder="任意正数"></div>
+          <div><label class="f">实时倍率 speed_scale</label><input type="number" id="spScale" value="1.0" step="0.1" placeholder="任意正数"></div>
+        </div>
+        <div class="presetbar" id="liveSpeedPresets">
+          <span class="presetlabel">一键速度预设：</span>
+          <button class="btn ghost" data-speed-preset="fine" type="button">精细慢速 (1500/3000)</button>
+          <button class="btn ghost" data-speed-preset="standard" type="button">标准快速 (3000/6000)</button>
+          <button class="btn ghost" data-speed-preset="turbo" type="button">极速 (6000/12000)</button>
+        </div>
+        <div class="speed-actions">
+          <button class="btn primary" id="devSpeedApply" type="button">立即应用速度（运行中可调）</button>
+          <button class="btn ghost" id="devSpeedReset" type="button">重置倍率 1.0x</button>
+          <button class="btn ghost" data-feed-override="dec10" type="button">−10%</button>
+          <button class="btn ghost" data-feed-override="reset" type="button">100%</button>
+          <button class="btn ghost" data-feed-override="inc10" type="button">+10%</button>
+        </div>
+        <div class="speed-live" id="devSpeedLive">实时速度：等待连接…</div>
+      </div>
+    </div>
+  </section>
+</main>
+<footer>所有预览均由最终 .gcode 文件反解析生成；交互回放为单文件、离线可用。</footer>
+<script>
+(function(){
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  let FONTS = [], DEFAULT_FONT = "", selected = [], pageIndex = 0, viewName = "paper";
+  let usingSample = true, uploadFile = null;
+  let CURRENT_JOB = "", DEV_STATE = null, DEV_PORTS = [], DEV_POLLING = false;
+  let CONVERT_BUSY = false, CONVERT_TASK_ID = "";
+  let MODE = "pdf";
+  let OVERLAYS = [], ACTIVE_OVERLAY = 0, MACHINE_PROFILE = null;
+  let LIVE_JOB_ID = "", LIVE_PAGE = null, LIVE_TRACE = null, LIVE_TIMER = 0;
+  let LIVE_FETCHING = false, LIVE_IMAGE = null, LIVE_IMAGE_URL = "";
+  const SPEED_PRESETS = {
+    fine:     {feed: 1500, rapid: 3000},
+    standard: {feed: 3000, rapid: 6000},
+    turbo:    {feed: 6000, rapid: 12000}
+  };
+  let BG_STATE = {
+    has_background: false, enabled: false, bg_id: "", filename: "", stored_name: "",
+    url: "", natural_width_px: 0, natural_height_px: 0, opacity: 0.55,
+    offset_x_mm: 0, offset_y_mm: 0, scale: 1, scale_x: 1, scale_y: 1,
+    fit_mode: "width"
+  };
+  let BG_HAS_BACKGROUND = false, BG_DRAG_MODE = false, BG_PICK_MODE = true;
+  let BG_LOCK_ASPECT = false;
+  let BG_ASPECT_WARNING = "", BG_PERSIST_TIMER = null, BG_SAVE_CHAIN = Promise.resolve();
+  let BG_DRAG = null, BG_APPLY_RAF = 0;
+  const BG_HANDLES = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+  let PAGE_ELEMENTS = [], ELEM_OVERRIDES = {}, ELEM_SELECTED_ID = "", ELEM_SELECTED_IDS = [];
+  let ELEM_PICK_MODE = true, ELEM_BUSY = false, CURRENT_JOB_KIND = "pdf";
+  let ELEM_LOAD_SEQ = 0, ELEM_DRAG = null, SCALE_REMAP_TIMER = 0;
+
+  function api(path, options){
+    return fetch(path, options).then(async (res) => {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || ("HTTP " + res.status));
+      return data;
+    });
+  }
+
+  function setMsg(text, kind){
+    const el = $('msg');
+    el.className = "msg" + (kind ? " " + kind : "");
+    el.textContent = text || "";
+    if (!text) el.className = "msg";
+  }
+
+  function filteredFonts(){
+    const q = $('fontSearch').value.trim().toLowerCase();
+    return FONTS.filter((f) => !q || f.file.toLowerCase().includes(q) ||
+      f.name.toLowerCase().includes(q));
+  }
+
+  function renderFontOptions(){
+    const select = $('fontSelect');
+    const current = select.value;
+    const list = filteredFonts();
+    select.innerHTML = "";
+    list.forEach((f) => {
+      const opt = document.createElement('option');
+      opt.value = f.file;
+      opt.textContent = "#" + f.rank + " · " + f.name + "  (" + f.glyph_count + " 字形, " +
+        f.cjk_common_count + " 汉字)";
+      select.appendChild(opt);
+    });
+    if (current && list.some((f) => f.file === current)) select.value = current;
+    else if (list.length) select.value = (DEFAULT_FONT && list.some(f=>f.file===DEFAULT_FONT)) ? DEFAULT_FONT : list[0].file;
+    updateFontInfo();
+  }
+
+  function updateFontInfo(){
+    const f = FONTS.find((item) => item.file === $('fontSelect').value);
+    if (!f){ $('fontInfo').textContent = "没有匹配的字库"; return; }
+    $('fontInfo').textContent = "字形 " + f.glyph_count + " · 常用汉字 " + f.cjk_common_count +
+      " · ASCII " + f.ascii_coverage + "/" + f.ascii_total + " · 符号 " +
+      f.symbol_coverage + "/" + f.symbol_total + " · 推荐分 " + f.score.toFixed(3);
+  }
+
+  function escAttr(value){
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function originLabel(value){
+    return String(value || "top_left").toUpperCase();
+  }
+
+  function originRefValue(){
+    const el = $('originReference');
+    return (el && el.value === "ink_bounds") ? "ink_bounds" : "page";
+  }
+
+  function contentScaleValue(){
+    const el = $('contentScalePct');
+    const pct = el ? parseFloat(el.value) : 100;
+    if (!Number.isFinite(pct) || pct <= 0) return 1.0;
+    return Math.round((pct / 100) * 10000) / 10000;
+  }
+
+  function setContentScalePct(pct, triggerRemap){
+    if (!Number.isFinite(pct) || pct <= 0) return;
+    const rounded = Math.round(pct * 100) / 100;
+    if ($('contentScalePct') && document.activeElement !== $('contentScalePct')){
+      $('contentScalePct').value = String(rounded);
+    }
+    if ($('contentScaleRange')){
+      const max = Math.max(250, Math.ceil(rounded));
+      $('contentScaleRange').max = String(max);
+      $('contentScaleRange').value = String(Math.max(10, Math.min(max, Math.round(rounded))));
+    }
+    if (triggerRemap && CURRENT_JOB && selected.length){
+      if (SCALE_REMAP_TIMER) clearTimeout(SCALE_REMAP_TIMER);
+      SCALE_REMAP_TIMER = setTimeout(function(){
+        SCALE_REMAP_TIMER = 0;
+        remapCurrentJob();
+      }, 180);
+    }
+  }
+
+  function originRefTag(ref, corner){
+    const c = originLabel(corner);
+    return (String(ref || "page").toLowerCase() === "ink_bounds") ? ("INK:" + c) : c;
+  }
+
+  function axisStatus(){
+    return "ORIGIN=" + originRefTag(originRefValue(), $('pageOrigin') ? $('pageOrigin').value : "top_left") +
+      " | FLIP: X=" + ($('flipX').checked ? "ON" : "OFF") +
+      " Y=" + ($('flipY').checked ? "ON" : "OFF") +
+      " | SWAP=" + ($('swapXY').checked ? "ON" : "OFF");
+  }
+
+  function axesText(axes){
+    if (!axes) return axisStatus();
+    const ref = axes.origin_reference || originRefValue();
+    const refCn = ref === "ink_bounds" ? "字边界" : "页面";
+    return "原点 " + originRefTag(ref, axes.page_origin) + " (" + refCn + ")" +
+      " · FLIP X=" + (axes.flip_x ? "ON" : "OFF") +
+      " Y=" + (axes.flip_y ? "ON" : "OFF") +
+      " · SWAP=" + (axes.swap_xy ? "ON" : "OFF");
+  }
+
+  function applyAxesToUI(axes){
+    if (!axes) return;
+    if (axes.flip_x !== undefined) $('flipX').checked = !!axes.flip_x;
+    if (axes.flip_y !== undefined) $('flipY').checked = !!axes.flip_y;
+    if (axes.swap_xy !== undefined) $('swapXY').checked = !!axes.swap_xy;
+    if (axes.page_origin !== undefined && $('pageOrigin')) {
+      $('pageOrigin').value = String(axes.page_origin);
+    }
+    if (axes.origin_reference !== undefined && $('originReference')) {
+      $('originReference').value = String(axes.origin_reference) === "ink_bounds" ? "ink_bounds" : "page";
+    }
+    updateAxisHint();
+  }
+
+  function updateAxisHint(){
+    const text = axesText({
+      page_origin: $('pageOrigin') ? $('pageOrigin').value : "top_left",
+      origin_reference: originRefValue(),
+      flip_x: $('flipX').checked, flip_y: $('flipY').checked, swap_xy: $('swapXY').checked
+    });
+    const el = $('axisHint');
+    if (el) el.textContent = "当前轴向：" + text +
+      "（勾选/切换即实时生效；点动 / 巡边 / 校准卡 / PDF 与文字生成统一使用）";
+    const left = $('axisHintLeft');
+    if (left) left.innerHTML = "机器轴向：" + text +
+      "（前往下方「机器设置」调整并点动测试）<span class='arrow'>↓</span>";
+  }
+
+  let AXES_SYNC_SEQ = 0;
+  async function revertAxesFromServer(){
+    try {
+      const state = await devApi('/api/device/status');
+      if (state && state.axes) applyAxesToUI(state.axes);
+    } catch (err) {
+      // Status polling will correct the hint on the next tick.
+    }
+  }
+
+  let REMAP_BUSY = false;
+  async function remapCurrentJob(seq){
+    // Rebuild the current preview task's .gcode + all preview images from its
+    // cached page polylines, so the tool-path image and the ORIGIN crosshair
+    // jump to the newly selected paper corner immediately.
+    if (!CURRENT_JOB || CONVERT_BUSY || REMAP_BUSY) return null;
+    if (DEV_STATE && DEV_STATE.status === "RUNNING") return null;
+    REMAP_BUSY = true;
+    const live = $('axesLiveHint');
+    try {
+      if (live) live.textContent = "轴向已切换：正在按新原点重映射刀路与 G-code…";
+      const payload = {
+        job_id: CURRENT_JOB,
+        page_origin: $('pageOrigin') ? $('pageOrigin').value : "top_left",
+        origin_reference: originRefValue(),
+        content_scale: contentScaleValue(),
+        flip_x: $('flipX').checked,
+        flip_y: $('flipY').checked,
+        swap_xy: $('swapXY').checked,
+        z_up: parseFloat($('zUp').value),
+        z_down: parseFloat($('zDown').value),
+        z_speed: parseFloat($('zSpeed').value),
+        feed_rate: parseFloat($('feedRate').value),
+        rapid_rate: parseFloat($('rapidRate').value),
+        dwell_down_sec: parseFloat($('dwellDown').value)
+      };
+      const data = await api('/api/job/remap_axes', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload)
+      });
+      if (seq !== undefined && seq !== AXES_SYNC_SEQ) return data;
+      if (data.job && data.job !== CURRENT_JOB) return data;
+      const activePage = (selected[pageIndex] && selected[pageIndex].page) || null;
+      selected = data.pages || [];
+      if (!selected.length) return data;
+      const found = selected.findIndex(function(p){ return p.page === activePage; });
+      pageIndex = found >= 0 ? found : 0;
+      LIVE_TRACE = null;
+      if (viewName === 'live') renderLiveView();
+      else renderPage();
+      const text = "刀路已按新轴向即时重映射：" + (data.axis_status || axisStatus()) +
+        " · G-code 与预览图已刷新";
+      setMsg(text, "ok");
+      devReply(text);
+      if (live) live.textContent = text;
+      return data;
+    } catch (err) {
+      if (seq === undefined || seq === AXES_SYNC_SEQ) {
+        const reason = "轴向已切换，但刀路即时刷新失败：" + err.message;
+        setMsg(reason, "err");
+        devReply(reason);
+        if (live) live.textContent = reason;
+      }
+      return null;
+    } finally {
+      REMAP_BUSY = false;
+    }
+  }
+
+  async function syncAxes(){
+    updateAxisHint();
+    const seq = ++AXES_SYNC_SEQ;
+    const payload = {
+      flip_x: $('flipX').checked,
+      flip_y: $('flipY').checked,
+      swap_xy: $('swapXY').checked,
+      page_origin: $('pageOrigin') ? $('pageOrigin').value : "top_left",
+      origin_reference: originRefValue(),
+      persist: false
+    };
+    const live = $('axesLiveHint');
+    if (live) live.textContent = "轴向实时同步：正在应用…";
+    try {
+      const data = await devApi('/api/device/axes', payload);
+      if (seq !== AXES_SYNC_SEQ) return data;
+      MACHINE_PROFILE = data.machine || MACHINE_PROFILE;
+      const text = axesText(data.axes);
+      if (live) live.textContent = "轴向实时同步：" + text + " · 点动与后续生成立即生效";
+      setMsg("轴向映射已更新：" + text + "，点动与后续生成立即生效", "ok");
+      devReply("轴向映射已更新：" + text + "，点动与后续生成立即生效");
+      await remapCurrentJob(seq);
+      return data;
+    } catch (err) {
+      if (seq === AXES_SYNC_SEQ) {
+        if (live) live.textContent = "轴向实时同步失败：" + err.message;
+        setMsg("轴向映射更新失败：" + err.message, "err");
+        devReply("轴向映射更新失败：" + err.message);
+        await revertAxesFromServer();
+      }
+      return null;
+    }
+  }
+
+  function setMode(mode){
+    MODE = mode === "text" ? "text" : "pdf";
+    document.querySelectorAll('.modetab').forEach(function(btn){
+      btn.classList.toggle('active', btn.dataset.mode === MODE);
+    });
+    $('pdfSourceBlock').style.display = MODE === 'pdf' ? 'block' : 'none';
+    $('pdfFilterBlock').style.display = MODE === 'pdf' ? 'block' : 'none';
+    $('textMode').style.display = MODE === 'text' ? 'block' : 'none';
+    $('generate').textContent = MODE === 'text' ? '✍ 生成手写文字并预览' : '⚙ 生成并仿真预览';
+    const h3 = $('empty').querySelector('h3');
+    const p = $('empty').querySelector('p');
+    if (h3) h3.textContent = MODE === 'text' ? '等待手动文字排版' : '等待生成';
+    if (p) p.innerHTML = MODE === 'text'
+      ? '在左侧输入或粘贴任意文字，选择字库与排版参数后点击“生成手写文字并预览”。<br>每页同样产出 SVG / G-code / 纸面图 / 刀路图 / 动态回放。'
+      : '上传 PDF 或加载内置示例，选择字库与参数后点击“生成并仿真预览”。<br>每页会产出纸面成稿图、原 PDF 叠合图、刀路诊断图与可交互的书写回放。';
+    updateTextStats();
+  }
+
+  function updateTextStats(){
+    const value = $('editorText') ? $('editorText').value : "";
+    const chars = Array.from(value).length;
+    const lines = value.length ? value.split(/\r?\n/).length : 0;
+    $('textStats').textContent = chars + " 字 · " + lines + " 行 · 自动按" +
+      (parseFloat($('fontSize').value) || 5.5) + "mm 字号换行分页";
+  }
+
+  function renderOverlays(){
+    const list = $('overlayList');
+    if (!OVERLAYS.length){
+      list.innerHTML = "<div class='hint'>暂无补字条目。可先点击【添加补字条目】，生成后在“原 PDF 叠合图”上点选坐标。</div>";
+      return;
+    }
+    list.innerHTML = OVERLAYS.map(function(item, index){
+      return "<div class='ovrow " + (index === ACTIVE_OVERLAY ? "active" : "") +
+        "' data-row='" + index + "'>" +
+        "<div class='ovhead'><span>补字 #" + (index + 1) + "</span><span>" +
+        "<button class='ovpick' type='button' data-action='pick' data-index='" + index + "'>定位</button> " +
+        "<button class='ovdel' type='button' data-action='del' data-index='" + index + "'>删除</button>" +
+        "</span></div>" +
+        "<div class='grid3'>" +
+        "<div><label class='f'>页</label><input type='number' min='1' step='1' data-field='page' data-index='" + index + "' value='" + item.page + "'></div>" +
+        "<div><label class='f'>X (mm)</label><input type='number' step='0.1' data-field='x_mm' data-index='" + index + "' value='" + Number(item.x_mm).toFixed(1) + "'></div>" +
+        "<div><label class='f'>Y (mm)</label><input type='number' step='0.1' data-field='y_mm' data-index='" + index + "' value='" + Number(item.y_mm).toFixed(1) + "'></div>" +
+        "</div>" +
+        "<div class='grid2'>" +
+        "<div><label class='f'>字号 (mm)</label><input type='number' min='1' step='0.1' data-field='font_size_mm' data-index='" + index + "' value='" + item.font_size_mm + "'></div>" +
+        "<div><label class='f'>最大宽度 (mm)</label><input type='number' min='5' step='1' data-field='max_width_mm' data-index='" + index + "' value='" + item.max_width_mm + "'></div>" +
+        "</div>" +
+        "<input class='ovtext' type='text' data-field='text' data-index='" + index + "' value='" + escAttr(item.text) + "' placeholder='例如 J1=15°, J2=-30°'>" +
+        "</div>";
+    }).join("");
+  }
+
+  function addOverlay(partial){
+    const page = selected.length ? selected[Math.min(pageIndex, selected.length - 1)].page : 1;
+    const item = Object.assign({
+      page: page, x_mm: 20, y_mm: 30, text: "",
+      font_size_mm: 4.0, max_width_mm: 120
+    }, partial || {});
+    OVERLAYS.push(item);
+    ACTIVE_OVERLAY = OVERLAYS.length - 1;
+    renderOverlays();
+  }
+
+  async function loadMachineProfile(){
+    try {
+      const data = await api('/api/machine_profile');
+      const p = data.profile || {};
+      MACHINE_PROFILE = p;
+      if (p.z_up !== undefined) $('zUp').value = p.z_up;
+      if (p.z_down !== undefined) $('zDown').value = p.z_down;
+      if (p.z_speed !== undefined) $('zSpeed').value = p.z_speed;
+      if (p.feed_rate !== undefined) $('feedRate').value = p.feed_rate;
+      if (p.rapid_rate !== undefined) $('rapidRate').value = p.rapid_rate;
+      if (p.dwell_down_sec !== undefined) $('dwellDown').value = p.dwell_down_sec;
+      // Seed the unlimited realtime speed panel from the persisted defaults.
+      if (p.feed_rate !== undefined) $('spFeed').value = p.feed_rate;
+      if (p.rapid_rate !== undefined) $('spRapid').value = p.rapid_rate;
+      if (p.z_speed !== undefined) $('spZ').value = p.z_speed;
+      if (p.rapid_rate !== undefined) $('spJog').value = p.rapid_rate;
+      if (p.flip_x !== undefined) $('flipX').checked = !!p.flip_x;
+      $('flipY').checked = !!p.flip_y;
+      $('swapXY').checked = !!p.swap_xy;
+      if (p.page_origin !== undefined && $('pageOrigin')) {
+        $('pageOrigin').value = String(p.page_origin);
+      }
+      if (p.origin_reference !== undefined && $('originReference')) {
+        $('originReference').value = String(p.origin_reference) === "ink_bounds" ? "ink_bounds" : "page";
+      }
+      if (p.content_scale !== undefined && Number(p.content_scale) > 0) {
+        setContentScalePct(Number(p.content_scale) * 100, false);
+      }
+      updateAxisHint();
+      $('axesLiveHint').textContent =
+        "默认机身轴向：" + axesText(p) + " · 修改后立即实时同步，无需断开串口";
+      $('profileHint').textContent = "已载入默认机器参数：" + (data.path || "machine_profile.yaml");
+    } catch (err) {
+      $('profileHint').textContent = "默认机器参数读取失败：" + err.message;
+      updateAxisHint();
+    }
+  }
+
+  async function saveProfile(){
+    $('profileHint').textContent = "正在写入 machine_profile.yaml…";
+    try {
+      const data = await api('/api/machine_profile', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          z_up: parseFloat($('zUp').value),
+          z_down: parseFloat($('zDown').value),
+          z_speed: parseFloat($('zSpeed').value),
+          feed_rate: parseFloat($('feedRate').value),
+          rapid_rate: parseFloat($('rapidRate').value),
+          dwell_down_sec: parseFloat($('dwellDown').value),
+          flip_x: $('flipX').checked,
+          flip_y: $('flipY').checked,
+          swap_xy: $('swapXY').checked,
+          page_origin: $('pageOrigin') ? $('pageOrigin').value : "top_left",
+          origin_reference: originRefValue(),
+          content_scale: contentScaleValue()
+        })
+      });
+      MACHINE_PROFILE = data.profile || MACHINE_PROFILE;
+      $('profileHint').textContent = (data.message || "已保存") + " · " + (data.path || "");
+      if (data.axes) {
+        applyAxesToUI(data.axes);
+        $('axesLiveHint').textContent = "轴向实时同步：" + axesText(data.axes) +
+          (data.live_synced ? " · 已同步到当前连接" : " · 当前作业运行中，停止后生效");
+      }
+      setMsg("机器参数已保存为默认值：" + axisStatus(), "ok");
+    } catch (err) {
+      $('profileHint').textContent = "保存失败：" + err.message;
+    }
+  }
+
+  async function loadFonts(){
+    try {
+      const data = await api('/api/fonts');
+      FONTS = data.fonts || [];
+      DEFAULT_FONT = data.default || (FONTS[0] && FONTS[0].file) || "";
+      $('fontInfo').textContent = "已载入 " + FONTS.length + " 个手写字库";
+      renderFontOptions();
+    } catch (err) {
+      $('fontInfo').textContent = "字库清单加载失败：" + err.message;
+    }
+  }
+
+  function setSample(flag){
+    usingSample = flag;
+    if (flag){
+      uploadFile = null;
+      $('pdfFile').value = "";
+      $('fileLabel').textContent = "使用内置示例：demo_mixed_report.pdf（3 页）";
+      $('useSample').classList.add('primary');
+    } else {
+      $('useSample').classList.remove('primary');
+    }
+  }
+
+  $('pdfFile').addEventListener('change', function(){
+    if (this.files && this.files[0]){
+      uploadFile = this.files[0];
+      usingSample = false;
+      $('fileLabel').textContent = uploadFile.name + "  (" + (uploadFile.size/1024).toFixed(0) + " KB)";
+      $('useSample').classList.remove('primary');
+    }
+  });
+  const drop = $('drop');
+  ['dragenter','dragover'].forEach((name) => drop.addEventListener(name, (event) => {
+    event.preventDefault(); drop.classList.add('over');
+  }));
+  ['dragleave','drop'].forEach((name) => drop.addEventListener(name, (event) => {
+    event.preventDefault(); drop.classList.remove('over');
+  }));
+  drop.addEventListener('drop', (event) => {
+    const file = event.dataTransfer.files && event.dataTransfer.files[0];
+    if (file){
+      uploadFile = file; usingSample = false;
+      $('fileLabel').textContent = file.name + "  (" + (file.size/1024).toFixed(0) + " KB)";
+      $('useSample').classList.remove('primary');
+    }
+  });
+  $('useSample').addEventListener('click', () => setSample(true));
+  $('fontSearch').addEventListener('input', renderFontOptions);
+  $('fontSelect').addEventListener('change', updateFontInfo);
+  $('jitter').addEventListener('input', () => { $('jitterVal').textContent = $('jitter').value; });
+  $('charSpacing').addEventListener('input', () => { $('charSpacingVal').textContent = $('charSpacing').value; });
+  $('cjkMin').addEventListener('input', () => { $('cjkMinVal').textContent = $('cjkMin').value; });
+
+  document.querySelectorAll('.modetab').forEach(function(btn){
+    btn.addEventListener('click', function(){ setMode(btn.dataset.mode); });
+  });
+  $('editorText').addEventListener('input', updateTextStats);
+  $('fontSize').addEventListener('input', updateTextStats);
+  $('fillSampleText').addEventListener('click', function(){
+    $('editorText').value =
+      "工业机器人关节结构与示教操作实验\n\n" +
+      "一、实验目的\n掌握六自由度工业机器人关节坐标系的定义，熟悉示教器 DEADMAN 使能开关、COORD 坐标系切换与 SHIFT 组合键的操作流程。\n\n" +
+      "二、实测数据\nJ1 = 15°，J2 = -30°，J3 = 45°，J4 = 0°，J5 = -90°，J6 = 180°。\n\n" +
+      "三、结论\nRobotics Lab 2024 · sample report · OK!";
+    updateTextStats();
+  });
+  $('clearText').addEventListener('click', function(){
+    $('editorText').value = ""; updateTextStats();
+  });
+  $('flipX').addEventListener('change', syncAxes);
+  $('flipY').addEventListener('change', syncAxes);
+  $('swapXY').addEventListener('change', syncAxes);
+  $('pageOrigin').addEventListener('change', syncAxes);
+  if ($('originReference')) $('originReference').addEventListener('change', syncAxes);
+  $('axisHintLeft').addEventListener('click', function(){
+    const target = $('machineSettings') || $('devicePanel');
+    if (target && target.scrollIntoView) {
+      target.scrollIntoView({behavior: 'smooth', block: 'center'});
+    }
+  });
+  $('axisHintLeft').addEventListener('keydown', function(event){
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      this.click();
+    }
+  });
+  $('saveProfile').addEventListener('click', saveProfile);
+
+  // Custom background controls: upload / visibility / drag vs point-pick.
+  $('bgUploadBtn').addEventListener('click', function(){ $('bgFile').click(); });
+  $('bgFile').addEventListener('change', function(){
+    if (this.files && this.files[0]) uploadBackground(this.files[0]);
+  });
+  $('bgEnabled').addEventListener('change', function(){
+    if (!BG_HAS_BACKGROUND){ this.checked = false; return; }
+    BG_STATE.enabled = this.checked;
+    if (!this.checked && BG_DRAG_MODE){
+      BG_DRAG_MODE = false;
+      BG_PICK_MODE = true;
+    }
+    updateBgUI();
+    scheduleBgApply();
+    scheduleBgPersist(160);
+  });
+  $('bgClear').addEventListener('click', clearBackground);
+  $('bgDragMode').addEventListener('click', function(){
+    setBgInteractMode(BG_DRAG_MODE ? 'pick' : 'drag');
+  });
+  $('bgPickMode').addEventListener('click', function(){ setBgInteractMode('pick'); });
+  $('bgFitWidth').addEventListener('click', bgFitWidth);
+  $('bgCover').addEventListener('click', bgCover);
+  $('bgStretchFill').addEventListener('click', bgStretchFill);
+  $('bgReset').addEventListener('click', bgResetPosition);
+  $('bgLockAspect').addEventListener('change', function(){
+    BG_LOCK_ASPECT = !!this.checked;
+    updateBgUI();
+  });
+  bindBgNumberInput('bgOffsetX', function(value){
+    BG_STATE.offset_x_mm = value; return true;
+  }, true);
+  bindBgNumberInput('bgOffsetY', function(value){
+    BG_STATE.offset_y_mm = value; return true;
+  }, true);
+  bindBgNumberInput('bgScaleXPct', function(value){
+    return setBgAxisScale('x', value);
+  }, true);
+  bindBgNumberInput('bgScaleYPct', function(value){
+    return setBgAxisScale('y', value);
+  }, true);
+  bindBgPercentSlider('bgScaleXRange', 'x');
+  bindBgPercentSlider('bgScaleYRange', 'y');
+  bindBgNumberInput('bgScalePct', function(value){
+    if (!(value > 0)) return false;
+    const uniform = value / 100;
+    BG_STATE.scale = uniform;
+    BG_STATE.scale_x = uniform;
+    BG_STATE.scale_y = uniform;
+    return true;
+  }, true);
+  bindBgNumberInput('bgOpacityPct', function(value){
+    if (value < 0 || value > 100) return false;
+    BG_STATE.opacity = value / 100;
+    scheduleBgApply();
+    return true;
+  }, false);
+  window.addEventListener('resize', function(){
+    if (viewName === 'live') drawLiveTrace();
+    else if (selected.length) fitPaperStage();
+  });
+
+  $('overlayAdd').addEventListener('click', function(){ addOverlay(); });
+  $('overlayClear').addEventListener('click', function(){
+    OVERLAYS = []; ACTIVE_OVERLAY = 0; renderOverlays();
+  });
+  $('overlayList').addEventListener('click', function(event){
+    const action = event.target.dataset.action;
+    const index = parseInt(event.target.dataset.index, 10);
+    if (action === 'del' && !isNaN(index)){
+      OVERLAYS.splice(index, 1);
+      ACTIVE_OVERLAY = Math.max(0, Math.min(ACTIVE_OVERLAY, OVERLAYS.length - 1));
+      renderOverlays();
+    } else if (action === 'pick' && !isNaN(index)){
+      ACTIVE_OVERLAY = index;
+      renderOverlays();
+      if (viewName !== 'overlay'){
+        viewName = 'overlay'; renderView();
+      }
+      setMsg("已选中补字 #" + (index + 1) + "：点击原 PDF 叠合图上的位置即可填入坐标。", "ok");
+    }
+  });
+  $('overlayList').addEventListener('input', function(event){
+    const field = event.target.dataset.field;
+    const index = parseInt(event.target.dataset.index, 10);
+    if (!field || isNaN(index) || !OVERLAYS[index]) return;
+    if (field === 'text'){
+      OVERLAYS[index].text = event.target.value;
+    } else {
+      const value = parseFloat(event.target.value);
+      if (!isNaN(value)) OVERLAYS[index][field] = value;
+    }
+  });
+
+  function formData(){
+    const fd = new FormData();
+    if (!usingSample && uploadFile) fd.append('pdf', uploadFile);
+    fd.append('sample', usingSample ? 'true' : 'false');
+    fd.append('font', $('fontSelect').value || '');
+    fd.append('pages', $('pages').value || '');
+    fd.append('remove_dashed', $('removeDashed').checked ? 'true' : 'false');
+    fd.append('remove_light', $('removeLight').checked ? 'true' : 'false');
+    fd.append('remove_footer', $('removeFooter').checked ? 'true' : 'false');
+    fd.append('remove_placeholders', $('removePlaceholders').checked ? 'true' : 'false');
+    fd.append('jitter', $('jitter').value);
+    fd.append('char_spacing', $('charSpacing').value);
+    fd.append('cjk_min_advance', $('cjkMin').value);
+    fd.append('z_up', $('zUp').value);
+    fd.append('z_down', $('zDown').value);
+    fd.append('z_speed', $('zSpeed').value);
+    fd.append('feed_rate', $('feedRate').value);
+    fd.append('rapid_rate', $('rapidRate').value);
+    fd.append('dwell_down_sec', $('dwellDown').value);
+    fd.append('flip_x', $('flipX').checked ? 'true' : 'false');
+    fd.append('flip_y', $('flipY').checked ? 'true' : 'false');
+    fd.append('swap_xy', $('swapXY').checked ? 'true' : 'false');
+    fd.append('page_origin', $('pageOrigin') ? $('pageOrigin').value : 'top_left');
+    fd.append('origin_reference', originRefValue());
+    fd.append('content_scale', String(contentScaleValue()));
+    fd.append('manual_overlays', JSON.stringify(OVERLAYS));
+    return fd;
+  }
+
+  function textFormData(){
+    const fd = new FormData();
+    const size = ($('paperSize').value || '210x297').split('x');
+    fd.append('text', $('editorText').value || '');
+    fd.append('font', $('fontSelect').value || '');
+    fd.append('font_size_mm', $('fontSize').value);
+    fd.append('line_spacing', $('lineSpacing').value);
+    fd.append('char_spacing', $('charSpacing').value);
+    fd.append('cjk_min_advance', $('cjkMin').value);
+    fd.append('align', $('align').value);
+    fd.append('margin_left_mm', $('marginLeft').value);
+    fd.append('margin_right_mm', $('marginRight').value);
+    fd.append('margin_top_mm', $('marginTop').value);
+    fd.append('margin_bottom_mm', $('marginBottom').value);
+    fd.append('jitter', $('jitter').value);
+    fd.append('paper_width_mm', size[0] || '210');
+    fd.append('paper_height_mm', size[1] || '297');
+    fd.append('draw_ruled_lines', $('drawRuledLines').checked ? 'true' : 'false');
+    fd.append('z_up', $('zUp').value);
+    fd.append('z_down', $('zDown').value);
+    fd.append('z_speed', $('zSpeed').value);
+    fd.append('feed_rate', $('feedRate').value);
+    fd.append('rapid_rate', $('rapidRate').value);
+    fd.append('dwell_down_sec', $('dwellDown').value);
+    fd.append('flip_x', $('flipX').checked ? 'true' : 'false');
+    fd.append('flip_y', $('flipY').checked ? 'true' : 'false');
+    fd.append('swap_xy', $('swapXY').checked ? 'true' : 'false');
+    fd.append('page_origin', $('pageOrigin') ? $('pageOrigin').value : 'top_left');
+    fd.append('origin_reference', originRefValue());
+    fd.append('content_scale', String(contentScaleValue()));
+    return fd;
+  }
+
+  function showLoading(flag){
+    $('loading').style.display = flag ? 'flex' : 'none';
+    $('generate').disabled = flag;
+    $('calibrate').disabled = flag;
+  }
+
+  function setConvertProgressVisible(visible){
+    $('cpLeft').classList.toggle('on', !!visible);
+    $('cpMain').classList.toggle('on', !!visible);
+  }
+
+  function setConvertProgressError(isError){
+    $('cpLeft').classList.toggle('err', !!isError);
+    $('cpMain').classList.toggle('err', !!isError);
+  }
+
+  function resetConvertProgress(){
+    setConvertProgressError(false);
+    ['cpLeft','cpMain'].forEach(function(prefix){
+      $(prefix + 'Fill').style.width = '0%';
+      $(prefix + 'Pct').textContent = '0.0%';
+      $(prefix + 'Stage').textContent = '正在创建后台转换任务…';
+      $(prefix + 'Page').textContent = '—';
+      $(prefix + 'Time').textContent = '已用 0.0s';
+    });
+  }
+
+  function renderConvertProgress(data){
+    const pct = Math.max(0, Math.min(100, Number(data.percent || 0)));
+    const total = Number(data.total_pages || 0);
+    const current = Number(data.current_page || 0);
+    const pageText = total > 0
+      ? ('第 ' + Math.max(1, current) + '/' + total + ' 页')
+      : '准备中';
+    const stageText = data.message || ('阶段：' + (data.stage || '处理中'));
+    const timeText = '已用 ' + Number(data.elapsed_sec || 0).toFixed(1) + 's';
+    ['cpLeft','cpMain'].forEach(function(prefix){
+      $(prefix + 'Fill').style.width = pct.toFixed(2) + '%';
+      $(prefix + 'Pct').textContent = pct.toFixed(1) + '%';
+      $(prefix + 'Stage').textContent = stageText;
+      $(prefix + 'Page').textContent = pageText;
+      $(prefix + 'Time').textContent = timeText;
+    });
+  }
+
+  function showConvertBusy(flag){
+    $('generate').disabled = flag;
+    $('calibrate').disabled = flag;
+    $('generate').textContent = flag
+      ? '⏳ 正在转换…'
+      : (MODE === 'text' ? '✍ 生成手写文字并预览' : '⚙ 生成并仿真预览');
+    if (flag) $('loading').style.display = 'none';
+  }
+
+  function sleep(ms){
+    return new Promise(function(resolve){ setTimeout(resolve, ms); });
+  }
+
+  async function pollConvertStatus(taskId){
+    while (CONVERT_BUSY && CONVERT_TASK_ID === taskId){
+      const data = await api('/api/convert_status/' + encodeURIComponent(taskId));
+      renderConvertProgress(data);
+      if (data.status === 'done'){
+        const result = data.result || {};
+        selected = result.pages || [];
+        CURRENT_JOB = result.job || CURRENT_JOB;
+        CURRENT_JOB_KIND = result.kind || (MODE === 'text' ? 'text' : 'pdf');
+        PAGE_ELEMENTS = [];
+        ELEM_OVERRIDES = {};
+        ELEM_SELECTED_ID = "";
+        ELEM_SELECTED_IDS = [];
+        if (CURRENT_JOB_KIND === 'pdf'){
+          ELEM_PICK_MODE = true;
+          BG_DRAG_MODE = false;
+          BG_PICK_MODE = false;
+        }
+        if (!selected.length) throw new Error("没有生成任何页面");
+        pageIndex = 0;
+        viewName = "paper";
+        $('empty').style.display = 'none';
+        $('content').style.display = 'block';
+        setMsg("生成完成：" + selected.length + " 页，字库「" +
+          (result.font || '') + "」 · " + (result.axis_status || axisStatus()), "ok");
+        renderPage();
+        return;
+      }
+      if (data.status === 'error'){
+        throw new Error(data.error || data.message || "转换失败");
+      }
+      await sleep(250);
+    }
+  }
+
+  async function runConvert(url, body, pendingMessage){
+    if (CONVERT_BUSY) return;
+    setMsg('');
+    CONVERT_BUSY = true;
+    CONVERT_TASK_ID = "";
+    showConvertBusy(true);
+    setConvertProgressVisible(true);
+    resetConvertProgress();
+    try {
+      const data = await api(url, {method:'POST', body:body});
+      CONVERT_TASK_ID = data.task_id;
+      CURRENT_JOB = data.job_id || "";
+      renderConvertProgress({percent:0, current_page:0, total_pages:0,
+        message: pendingMessage || "任务已排队，等待后台处理…", elapsed_sec:0});
+      await pollConvertStatus(CONVERT_TASK_ID);
+    } catch (err) {
+      const reason = (err && err.message) ? err.message : String(err);
+      setConvertProgressError(true);
+      ['cpLeft','cpMain'].forEach(function(prefix){
+        $(prefix + 'Stage').textContent = '转换失败：' + reason;
+      });
+      setMsg("生成失败：" + reason, "err");
+      $('empty').style.display = selected.length ? 'none' : 'flex';
+      $('content').style.display = selected.length ? 'block' : 'none';
+    } finally {
+      CONVERT_BUSY = false;
+      CONVERT_TASK_ID = "";
+      showConvertBusy(false);
+      $('loading').style.display = 'none';
+    }
+  }
+
+  async function generate(){
+    if (MODE === 'text'){
+      if (!($('editorText').value || '').trim()){
+        setMsg("请先在“手动输入文字”模式中输入要手写的内容。", "err");
+        return;
+      }
+      return runConvert('/api/text_convert_async', textFormData(),
+        "手写文字排版任务已排队…");
+    }
+    return runConvert('/api/convert_async', formData(),
+      "PDF 转换任务已排队…");
+  }
+
+  function fmtTime(sec){
+    sec = Math.max(0, sec||0);
+    const m = Math.floor(sec/60), s = sec - m*60;
+    return m + "m" + (s<10?"0":"") + s.toFixed(1) + "s";
+  }
+
+  // -----------------------------------------------------------------
+  // M6: custom background upload / draggable overlay / zoom
+  // -----------------------------------------------------------------
+  function bgNumber(value, fallback){
+    const number = Number(value);
+    return Number.isFinite(number) ? number : fallback;
+  }
+
+  function bgPositive(value, fallback){
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) return fallback;
+    return number;
+  }
+
+  function normalizeBgState(raw){
+    const data = raw || {};
+    const width = Math.max(0, bgNumber(data.natural_width_px, 0));
+    const height = Math.max(0, bgNumber(data.natural_height_px, 0));
+    const scale = bgPositive(data.scale, 1);
+    const scaleX = data.scale_x === undefined || data.scale_x === null
+      ? scale : bgPositive(data.scale_x, scale);
+    const scaleY = data.scale_y === undefined || data.scale_y === null
+      ? scale : bgPositive(data.scale_y, scale);
+    const opacity = bgNumber(data.opacity, 0.55);
+    const fitMode = ["contain","width","cover","stretch","custom"].includes(data.fit_mode)
+      ? data.fit_mode : "width";
+    return {
+      has_background: !!(data.has_background && data.stored_name),
+      enabled: !!data.enabled,
+      bg_id: data.bg_id || "",
+      filename: data.filename || "",
+      stored_name: data.stored_name || "",
+      url: data.url || "",
+      natural_width_px: Math.round(width),
+      natural_height_px: Math.round(height),
+      opacity: Math.max(0, Math.min(1, opacity)),
+      offset_x_mm: bgNumber(data.offset_x_mm, 0),
+      offset_y_mm: bgNumber(data.offset_y_mm, 0),
+      scale: scale,
+      scale_x: scaleX,
+      scale_y: scaleY,
+      fit_mode: fitMode
+    };
+  }
+
+  function currentPaper(){
+    if (selected.length && selected[pageIndex]){
+      const page = selected[pageIndex];
+      const width = bgNumber(page.width_mm, 0);
+      const height = bgNumber(page.height_mm, 0);
+      if (width > 0 && height > 0) return {width_mm: width, height_mm: height};
+    }
+    if (MODE === 'text'){
+      const size = ($('paperSize').value || '210x297').split('x');
+      return {width_mm: bgNumber(size[0], 210), height_mm: bgNumber(size[1], 297)};
+    }
+    return {width_mm: 210, height_mm: 297};
+  }
+
+  function bgAspectMismatch(){
+    if (!BG_HAS_BACKGROUND || !BG_STATE.natural_width_px || !BG_STATE.natural_height_px) return false;
+    const paper = currentPaper();
+    const imageAspect = BG_STATE.natural_width_px / BG_STATE.natural_height_px;
+    const paperAspect = paper.width_mm / paper.height_mm;
+    return Math.abs(imageAspect - paperAspect) / paperAspect > 0.08;
+  }
+
+  function setBgInput(id, value){
+    const el = $(id);
+    if (el && document.activeElement !== el) el.value = value;
+  }
+
+  function bgPercent(value){
+    return Math.round(value * 10000) / 100;
+  }
+
+  function updateBgRange(id, pct){
+    const range = $(id);
+    if (!range) return;
+    const max = Math.max(500, Math.ceil(pct));
+    range.max = String(max);
+    range.min = "1";
+    range.value = String(Math.max(1, Math.min(max, Math.round(pct))));
+  }
+
+  function updateBgUI(){
+    const has = BG_HAS_BACKGROUND;
+    const shown = has && !!BG_STATE.enabled;
+    const scaleXPct = has ? bgPercent(bgPositive(BG_STATE.scale_x, 1)) : 100;
+    const scaleYPct = has ? bgPercent(bgPositive(BG_STATE.scale_y, 1)) : 100;
+    const uniformPct = has ? bgPercent(bgPositive(BG_STATE.scale_x, 1)) : 100;
+    const opacityPct = has ? Math.round(BG_STATE.opacity * 100) : 55;
+    $('bgSummary').textContent = has
+      ? (BG_STATE.filename + " · " + BG_STATE.natural_width_px + "×" +
+         BG_STATE.natural_height_px + " px · X " + scaleXPct.toFixed(2) + "% / Y " +
+         scaleYPct.toFixed(2) + "% · " + (shown ? "显示中" : "已隐藏"))
+      : "未导入背景";
+    $('bgEnabled').checked = shown;
+    $('bgEnabled').disabled = !has;
+    $('bgClear').disabled = !has;
+    $('bgDragMode').disabled = !has;
+    $('bgDragMode').classList.toggle('active', has && BG_DRAG_MODE);
+    $('bgDragMode').setAttribute('aria-pressed', (has && BG_DRAG_MODE) ? 'true' : 'false');
+    $('bgPickMode').classList.toggle('active', BG_PICK_MODE);
+    $('bgPickMode').setAttribute('aria-pressed', BG_PICK_MODE ? 'true' : 'false');
+    ['bgOffsetX','bgOffsetY','bgScalePct','bgOpacityPct',
+     'bgScaleXPct','bgScaleYPct','bgScaleXRange','bgScaleYRange',
+     'bgFitWidth','bgCover','bgStretchFill','bgReset'].forEach(function(id){ $(id).disabled = !has; });
+    $('bgLockAspect').disabled = !has;
+    $('bgLockAspect').checked = BG_LOCK_ASPECT;
+    setBgInput('bgOffsetX', (Math.round(BG_STATE.offset_x_mm * 100) / 100).toFixed(2));
+    setBgInput('bgOffsetY', (Math.round(BG_STATE.offset_y_mm * 100) / 100).toFixed(2));
+    setBgInput('bgScaleXPct', String(scaleXPct));
+    setBgInput('bgScaleYPct', String(scaleYPct));
+    setBgInput('bgScalePct', String(uniformPct));
+    setBgInput('bgOpacityPct', String(opacityPct));
+    updateBgRange('bgScaleXRange', scaleXPct);
+    updateBgRange('bgScaleYRange', scaleYPct);
+    $('bgScaleXLive').textContent = scaleXPct.toFixed(2) + "%";
+    $('bgScaleYLive').textContent = scaleYPct.toFixed(2) + "%";
+    let tip = "导入作业本纸、实验报告空白表单的图片或 PDF 第 1 页，作为屏幕套打参考；背景不会进入 .gcode 落笔路径。";
+    let warn = false;
+    if (!has){
+      tip = "尚未导入背景。支持 PNG / JPG / JPEG / WEBP / BMP，以及自动渲染第 1 页的 PDF。";
+    } else if (BG_ASPECT_WARNING){
+      tip = BG_ASPECT_WARNING;
+      warn = BG_ASPECT_WARNING.indexOf("失败") !== -1;
+    } else {
+      tip = "背景已就绪：可独立调节 X / Y 拉伸；开启「拖动背景模式」后拖动 8 个手柄即可沿单轴或双轴自由拉伸，拖动选框内部平移，纸框外自动裁切。";
+    }
+    const tipEl = $('bgTip');
+    tipEl.textContent = tip;
+    tipEl.className = "bghint" + (warn ? " warn" : "");
+    scheduleBgApply();
+  }
+
+  function fitPaperStage(){
+    const box = $('viewbox');
+    if (!box || !selected.length) return;
+    const stage = box.querySelector('.paper-stage');
+    if (!stage) return;
+    const page = currentPaper();
+    const availableWidth = Math.max(180, (box.clientWidth || 820) - 32);
+    const availableHeight = Math.max(260, Math.min(window.innerHeight * 0.76, 920));
+    const factor = Math.min(availableWidth / page.width_mm, availableHeight / page.height_mm);
+    stage.style.width = Math.max(1, Math.round(page.width_mm * factor)) + "px";
+    stage.style.height = Math.max(1, Math.round(page.height_mm * factor)) + "px";
+    applyBackgroundToStage();
+  }
+
+  function bgStageMetrics(){
+    const stage = $('paperStage');
+    if (!stage) return null;
+    if (!BG_HAS_BACKGROUND || !BG_STATE.natural_width_px || !BG_STATE.natural_height_px) return null;
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const page = currentPaper();
+    const baseW = rect.width;
+    // Baseline height = aspect-preserving height at paper width.  scale_y=1
+    // therefore shows the image undistorted; the "stretch fill" button
+    // changes scale_y so the image exactly meets the paper height.
+    const baseH = rect.width * BG_STATE.natural_height_px / BG_STATE.natural_width_px;
+    const ppm = rect.width / page.width_mm;
+    return {stage: stage, rect: rect, page: page, baseW: baseW, baseH: baseH, ppm: ppm};
+  }
+
+  function bgDrawGeometry(m, scaleX, scaleY, offsetX, offsetY){
+    const width = m.baseW * bgPositive(scaleX, 1);
+    const height = m.baseH * bgPositive(scaleY, 1);
+    const centerX = m.rect.width / 2 + bgNumber(offsetX, 0) * m.ppm;
+    const centerY = m.rect.height / 2 + bgNumber(offsetY, 0) * m.ppm;
+    return {
+      left: centerX - width / 2, top: centerY - height / 2,
+      width: width, height: height, centerX: centerX, centerY: centerY
+    };
+  }
+
+  function applyBackgroundToStage(){
+    const stage = $('paperStage');
+    if (!stage) return;
+    const bg = stage.querySelector('.bg-layer');
+    const box = stage.querySelector('.bg-box');
+    const shown = BG_HAS_BACKGROUND && !!BG_STATE.enabled;
+    stage.classList.toggle('bg-composite', shown);
+    stage.classList.toggle('drag-ready', shown && BG_DRAG_MODE);
+    stage.classList.toggle('bg-drag', shown && BG_DRAG_MODE);
+    stage.classList.toggle('pick-ready',
+      !BG_DRAG_MODE && BG_PICK_MODE && viewName === 'overlay' && MODE === 'pdf');
+    if (bg) bg.style.display = shown ? 'block' : 'none';
+    if (!shown){
+      if (box) box.style.display = 'none';
+      return;
+    }
+    const m = bgStageMetrics();
+    if (!m || !bg){
+      if (box) box.style.display = 'none';
+      return;
+    }
+    const g = bgDrawGeometry(m, BG_STATE.scale_x, BG_STATE.scale_y,
+      BG_STATE.offset_x_mm, BG_STATE.offset_y_mm);
+    const translateX = g.centerX - m.rect.width / 2;
+    const translateY = g.centerY - m.rect.height / 2;
+    bg.style.width = g.width.toFixed(3) + "px";
+    bg.style.height = g.height.toFixed(3) + "px";
+    bg.style.opacity = String(BG_STATE.opacity);
+    bg.style.transform = "translate(calc(-50% + " + translateX.toFixed(3) +
+      "px), calc(-50% + " + translateY.toFixed(3) + "px))";
+    if (box){
+      box.style.width = g.width.toFixed(3) + "px";
+      box.style.height = g.height.toFixed(3) + "px";
+      box.style.transform = "translate(calc(-50% + " + translateX.toFixed(3) +
+        "px), calc(-50% + " + translateY.toFixed(3) + "px))";
+      box.style.display = "";
+    }
+  }
+
+  function scheduleBgApply(){
+    if (BG_APPLY_RAF) return;
+    BG_APPLY_RAF = requestAnimationFrame(function(){
+      BG_APPLY_RAF = 0;
+      applyBackgroundToStage();
+    });
+  }
+
+  function bgTransformPayload(){
+    const scaleX = Math.max(0.0001, bgPositive(BG_STATE.scale_x, 1));
+    const scaleY = Math.max(0.0001, bgPositive(BG_STATE.scale_y, 1));
+    return {
+      enabled: !!BG_STATE.enabled,
+      opacity: Math.max(0, Math.min(1, bgNumber(BG_STATE.opacity, 0.55))),
+      offset_x_mm: bgNumber(BG_STATE.offset_x_mm, 0),
+      offset_y_mm: bgNumber(BG_STATE.offset_y_mm, 0),
+      // ``scale`` stays as the legacy compatibility mirror of ``scale_x``.
+      scale: scaleX,
+      scale_x: scaleX,
+      scale_y: scaleY,
+      fit_mode: BG_STATE.fit_mode
+    };
+  }
+
+  function scheduleBgPersist(delay){
+    if (!BG_HAS_BACKGROUND) return;
+    if (BG_PERSIST_TIMER) clearTimeout(BG_PERSIST_TIMER);
+    BG_PERSIST_TIMER = setTimeout(function(){
+      BG_PERSIST_TIMER = null;
+      const payload = bgTransformPayload();
+      const signature = JSON.stringify(payload);
+      BG_SAVE_CHAIN = BG_SAVE_CHAIN.then(async function(){
+        try {
+          const data = await api('/api/background/transform', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(payload)
+          });
+          if (JSON.stringify(bgTransformPayload()) === signature){
+            BG_STATE = normalizeBgState(Object.assign({}, data, {has_background: true}));
+            BG_HAS_BACKGROUND = !!BG_STATE.has_background;
+            updateBgUI();
+          }
+        } catch (err) {
+          BG_ASPECT_WARNING = "背景位置保存失败：" + err.message;
+          updateBgUI();
+        }
+      }).catch(function(){});
+    }, Math.max(0, Number(delay) || 0));
+  }
+
+  function zoomBackgroundAt(clientX, clientY, factor, stage, rect){
+    if (!stage || !rect || !rect.width || !(factor > 0)) return;
+    const m = bgStageMetrics();
+    if (!m) return;
+    const sx = bgPositive(BG_STATE.scale_x, 1);
+    const sy = bgPositive(BG_STATE.scale_y, 1);
+    const g = bgDrawGeometry(m, sx, sy, BG_STATE.offset_x_mm, BG_STATE.offset_y_mm);
+    if (!(g.width > 0) || !(g.height > 0)) return;
+    const newSx = sx * factor;
+    const newSy = sy * factor;
+    if (!(Number.isFinite(newSx) && newSx > 0 &&
+          Number.isFinite(newSy) && newSy > 0)) return;
+    const u = (clientX - rect.left - g.left) / g.width;
+    const v = (clientY - rect.top - g.top) / g.height;
+    const newWidth = m.baseW * newSx;
+    const newHeight = m.baseH * newSy;
+    const newLeft = (clientX - rect.left) - u * newWidth;
+    const newTop = (clientY - rect.top) - v * newHeight;
+    BG_STATE.scale_x = Math.round(newSx * 1000000) / 1000000;
+    BG_STATE.scale_y = Math.round(newSy * 1000000) / 1000000;
+    BG_STATE.scale = BG_STATE.scale_x;
+    BG_STATE.offset_x_mm = Math.round(((newLeft + newWidth / 2) -
+      rect.width / 2) / m.ppm * 1000) / 1000;
+    BG_STATE.offset_y_mm = Math.round(((newTop + newHeight / 2) -
+      rect.height / 2) / m.ppm * 1000) / 1000;
+    BG_STATE.fit_mode = 'custom';
+    updateBgUI();
+    scheduleBgApply();
+  }
+
+  function bgHandleFromEvent(event){
+    const target = event.target;
+    if (target && target.closest){
+      const handle = target.closest('[data-handle]');
+      if (handle) return handle.dataset.handle || '';
+    }
+    return '';
+  }
+
+  function bgPointerDown(event){
+    if (!BG_DRAG_MODE || !BG_HAS_BACKGROUND || !BG_STATE.enabled) return;
+    if (event.button !== undefined && event.button !== 0) return;
+    const stage = event.currentTarget;
+    const m = bgStageMetrics();
+    if (!m) return;
+    const sx = bgPositive(BG_STATE.scale_x, 1);
+    const sy = bgPositive(BG_STATE.scale_y, 1);
+    const g = bgDrawGeometry(m, sx, sy, BG_STATE.offset_x_mm, BG_STATE.offset_y_mm);
+    BG_DRAG = {
+      stage: stage, pointerId: event.pointerId,
+      startX: event.clientX, startY: event.clientY,
+      baseOffsetX: bgNumber(BG_STATE.offset_x_mm, 0),
+      baseOffsetY: bgNumber(BG_STATE.offset_y_mm, 0),
+      baseScaleX: sx, baseScaleY: sy,
+      baseLeft: g.left, baseTop: g.top,
+      baseWidth: g.width, baseHeight: g.height,
+      rectW: m.rect.width, rectH: m.rect.height,
+      baseW: m.baseW, baseH: m.baseH, ppm: m.ppm,
+      handle: bgHandleFromEvent(event)
+    };
+    try { stage.setPointerCapture(event.pointerId); } catch (err) {}
+    stage.classList.add('dragging');
+    event.preventDefault();
+  }
+
+  function bgApplyDrag(clientX, clientY, shiftKey){
+    const d = BG_DRAG;
+    if (!d) return;
+    const dx = clientX - d.startX;
+    const dy = clientY - d.startY;
+    const handle = d.handle || '';
+    if (!handle){
+      // Drag inside the selection: free translation, both axes.
+      BG_STATE.offset_x_mm = Math.round((d.baseOffsetX + dx / d.ppm) * 100) / 100;
+      BG_STATE.offset_y_mm = Math.round((d.baseOffsetY + dy / d.ppm) * 100) / 100;
+      BG_STATE.fit_mode = 'custom';
+      setBgInput('bgOffsetX', BG_STATE.offset_x_mm.toFixed(2));
+      setBgInput('bgOffsetY', BG_STATE.offset_y_mm.toFixed(2));
+      scheduleBgApply();
+      return;
+    }
+    const east = handle.indexOf('e') !== -1;
+    const west = handle.indexOf('w') !== -1;
+    const north = handle.indexOf('n') !== -1;
+    const south = handle.indexOf('s') !== -1;
+    let sx = d.baseScaleX;
+    let sy = d.baseScaleY;
+    // Edge handles only touch their own axis; the opposite edge is anchored.
+    if (east || west){
+      const width = Math.max(8, d.baseWidth + (east ? dx : -dx));
+      sx = width / d.baseW;
+    }
+    if (north || south){
+      const height = Math.max(8, d.baseHeight + (south ? dy : -dy));
+      sy = height / d.baseH;
+    }
+    const lock = BG_LOCK_ASPECT || !!shiftKey;
+    if (lock && (east || west) && (north || south)){
+      // Corner + locked aspect: pick the dominant pointer axis, keep ratio.
+      const fsx = sx / d.baseScaleX;
+      const fsy = sy / d.baseScaleY;
+      const factor = Math.max(0.001,
+        Math.abs(fsx - 1) >= Math.abs(fsy - 1) ? fsx : fsy);
+      sx = d.baseScaleX * factor;
+      sy = d.baseScaleY * factor;
+    } else if (lock && (east || west)){
+      sy = d.baseScaleY * (sx / d.baseScaleX);
+    } else if (lock && (north || south)){
+      sx = d.baseScaleX * (sy / d.baseScaleY);
+    }
+    sx = Math.max(0.0001, sx);
+    sy = Math.max(0.0001, sy);
+    const width = d.baseW * sx;
+    const height = d.baseH * sy;
+    let left;
+    let top;
+    if (west) left = d.baseLeft + d.baseWidth - width;
+    else if (east) left = d.baseLeft;
+    else left = d.baseLeft + d.baseWidth / 2 - width / 2;
+    if (north) top = d.baseTop + d.baseHeight - height;
+    else if (south) top = d.baseTop;
+    else top = d.baseTop + d.baseHeight / 2 - height / 2;
+    BG_STATE.scale_x = Math.round(sx * 1000000) / 1000000;
+    BG_STATE.scale_y = Math.round(sy * 1000000) / 1000000;
+    BG_STATE.scale = BG_STATE.scale_x;
+    BG_STATE.offset_x_mm = Math.round(((left + width / 2) -
+      d.rectW / 2) / d.ppm * 1000) / 1000;
+    BG_STATE.offset_y_mm = Math.round(((top + height / 2) -
+      d.rectH / 2) / d.ppm * 1000) / 1000;
+    BG_STATE.fit_mode = 'custom';
+    setBgInput('bgScaleXPct', bgPercent(BG_STATE.scale_x).toFixed(2));
+    setBgInput('bgScaleYPct', bgPercent(BG_STATE.scale_y).toFixed(2));
+    setBgInput('bgOffsetX', BG_STATE.offset_x_mm.toFixed(2));
+    setBgInput('bgOffsetY', BG_STATE.offset_y_mm.toFixed(2));
+    scheduleBgApply();
+  }
+
+  function bgPointerMove(event){
+    if (!BG_DRAG || event.pointerId !== BG_DRAG.pointerId) return;
+    bgApplyDrag(event.clientX, event.clientY, event.shiftKey);
+    event.preventDefault();
+  }
+
+  function bgPointerUp(event){
+    if (!BG_DRAG || (event.pointerId !== undefined && event.pointerId !== BG_DRAG.pointerId)) return;
+    const stage = BG_DRAG.stage;
+    try { stage.releasePointerCapture(event.pointerId); } catch (err) {}
+    stage.classList.remove('dragging');
+    BG_DRAG = null;
+    BG_STATE.fit_mode = 'custom';
+    updateBgUI();
+    // Debounced persistence: one POST after the pointer settles.
+    scheduleBgPersist(220);
+    event.preventDefault();
+  }
+
+  function bgWheel(event){
+    if (!BG_DRAG_MODE || !BG_HAS_BACKGROUND || !BG_STATE.enabled) return;
+    event.preventDefault();
+    const stage = event.currentTarget;
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width) return;
+    const direction = event.deltaY < 0 ? 1 : -1;
+    zoomBackgroundAt(event.clientX, event.clientY, Math.pow(1.12, direction), stage, rect);
+    scheduleBgPersist(320);
+  }
+
+  async function uploadBackground(file){
+    if (!file) return;
+    if (!/\.(png|jpe?g|webp|bmp|pdf)$/i.test(file.name || "")){
+      BG_ASPECT_WARNING = "背景导入失败：仅支持 PNG / JPG / JPEG / WEBP / BMP / PDF";
+      updateBgUI();
+      return;
+    }
+    const button = $('bgUploadBtn');
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = "正在导入背景…";
+    try {
+      const fd = new FormData();
+      fd.append('file', file, file.name);
+      const data = await api('/api/background/upload', {method: 'POST', body: fd});
+      BG_STATE = normalizeBgState(Object.assign({}, data.background || {},
+        {has_background: true}));
+      BG_HAS_BACKGROUND = !!BG_STATE.has_background;
+      BG_DRAG_MODE = false;
+      BG_PICK_MODE = true;
+      BG_ASPECT_WARNING = bgAspectMismatch()
+        ? "尺寸比例与纸张不同，可用 X/Y 独立拉伸或拖动 8 个手柄对齐。"
+        : "";
+      updateBgUI();
+      if (selected.length){
+        if (viewName === 'html') viewName = 'paper';
+        renderView();
+      }
+    } catch (err) {
+      BG_ASPECT_WARNING = "背景导入失败：" + err.message;
+      updateBgUI();
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+      $('bgFile').value = "";
+    }
+  }
+
+  async function clearBackground(){
+    if (!BG_HAS_BACKGROUND) return;
+    try {
+      const data = await api('/api/background', {method: 'DELETE'});
+      BG_STATE = normalizeBgState(data.background || {});
+      BG_HAS_BACKGROUND = false;
+      BG_DRAG_MODE = false;
+      BG_PICK_MODE = true;
+      BG_ASPECT_WARNING = "";
+      updateBgUI();
+      if (selected.length) renderView();
+    } catch (err) {
+      BG_ASPECT_WARNING = "背景清除失败：" + err.message;
+      updateBgUI();
+    }
+  }
+
+  async function loadBackground(){
+    try {
+      const data = await api('/api/background');
+      BG_STATE = normalizeBgState(data);
+      BG_HAS_BACKGROUND = !!BG_STATE.has_background;
+      BG_ASPECT_WARNING = bgAspectMismatch()
+        ? "尺寸比例与纸张不同，可用 X/Y 独立拉伸或拖动 8 个手柄对齐。"
+        : "";
+      updateBgUI();
+      if (selected.length) renderView();
+    } catch (err) {
+      BG_ASPECT_WARNING = "背景状态读取失败：" + err.message;
+      updateBgUI();
+    }
+  }
+
+  function setBgInteractMode(mode){
+    if (ELEM_PICK_MODE){
+      ELEM_PICK_MODE = false;
+      updateElemPickUI();
+    }
+    if (mode === 'drag'){
+      if (!BG_HAS_BACKGROUND){
+        BG_ASPECT_WARNING = "请先导入一张背景图或 PDF，再开启拖动背景模式。";
+        updateBgUI();
+        return;
+      }
+      BG_DRAG_MODE = true;
+      BG_PICK_MODE = false;
+      if (!BG_STATE.enabled){
+        BG_STATE.enabled = true;
+        scheduleBgPersist(80);
+      }
+      if (selected.length && viewName === 'html'){
+        viewName = 'paper';
+        renderView();
+      } else {
+        updateBgUI();
+      }
+    } else {
+      BG_DRAG_MODE = false;
+      BG_PICK_MODE = true;
+      if (selected.length && MODE === 'pdf' && viewName !== 'html'){
+        viewName = 'overlay';
+        renderView();
+      } else {
+        updateBgUI();
+      }
+    }
+  }
+
+  function bgFitWidth(){
+    if (!BG_HAS_BACKGROUND) return;
+    BG_STATE.enabled = true;
+    BG_STATE.scale_x = 1;
+    BG_STATE.scale_y = 1;
+    BG_STATE.scale = 1;
+    BG_STATE.offset_x_mm = 0;
+    BG_STATE.offset_y_mm = 0;
+    BG_STATE.fit_mode = 'width';
+    updateBgUI();
+    scheduleBgPersist(80);
+  }
+
+  function bgCover(){
+    if (!BG_HAS_BACKGROUND) return;
+    const paper = currentPaper();
+    const aspect = BG_STATE.natural_width_px / BG_STATE.natural_height_px;
+    const factor = Math.max(1, paper.height_mm * aspect / paper.width_mm);
+    BG_STATE.enabled = true;
+    BG_STATE.scale_x = factor;
+    BG_STATE.scale_y = factor;
+    BG_STATE.scale = factor;
+    BG_STATE.offset_x_mm = 0;
+    BG_STATE.offset_y_mm = 0;
+    BG_STATE.fit_mode = 'cover';
+    updateBgUI();
+    scheduleBgPersist(80);
+  }
+
+  function bgStretchFill(){
+    if (!BG_HAS_BACKGROUND) return;
+    const paper = currentPaper();
+    const aspect = BG_STATE.natural_width_px / BG_STATE.natural_height_px;
+    // Baseline width is the paper width (scale_x=1); only Y has to be
+    // stretched so the baseline (aspect-preserving) height meets the paper.
+    const scaleY = paper.height_mm * aspect / paper.width_mm;
+    BG_STATE.enabled = true;
+    BG_STATE.scale_x = 1;
+    BG_STATE.scale_y = Math.max(0.0001, scaleY);
+    BG_STATE.scale = 1;
+    BG_STATE.offset_x_mm = 0;
+    BG_STATE.offset_y_mm = 0;
+    BG_STATE.fit_mode = 'stretch';
+    updateBgUI();
+    scheduleBgPersist(80);
+  }
+
+  function bgResetPosition(){
+    if (!BG_HAS_BACKGROUND) return;
+    BG_STATE.offset_x_mm = 0;
+    BG_STATE.offset_y_mm = 0;
+    updateBgUI();
+    scheduleBgApply();
+    scheduleBgPersist(80);
+  }
+
+  function setBgAxisScale(axis, percent){
+    if (!(Number.isFinite(percent) && percent > 0)) return false;
+    const sx = bgPositive(BG_STATE.scale_x, 1);
+    const sy = bgPositive(BG_STATE.scale_y, 1);
+    if (axis === 'x'){
+      BG_STATE.scale_x = percent / 100;
+      if (BG_LOCK_ASPECT) BG_STATE.scale_y = BG_STATE.scale_x * (sy / sx);
+    } else {
+      BG_STATE.scale_y = percent / 100;
+      if (BG_LOCK_ASPECT) BG_STATE.scale_x = BG_STATE.scale_y * (sx / sy);
+    }
+    BG_STATE.scale = BG_STATE.scale_x;
+    return true;
+  }
+
+  function bindBgPercentSlider(id, axis){
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('input', function(){
+      const value = parseFloat(el.value);
+      if (!Number.isFinite(value) || value <= 0) return;
+      if (!setBgAxisScale(axis, value)) return;
+      BG_STATE.fit_mode = 'custom';
+      updateBgUI();
+      scheduleBgPersist(300);
+    });
+  }
+
+  function bindBgNumberInput(id, applyValue, resetsFit){
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('input', function(){
+      const value = parseFloat(el.value);
+      if (!Number.isFinite(value)) return;
+      if (!applyValue(value)) return;
+      if (resetsFit) BG_STATE.fit_mode = 'custom';
+      scheduleBgApply();
+      scheduleBgPersist(300);
+    });
+    el.addEventListener('change', function(){
+      const value = parseFloat(el.value);
+      if (!Number.isFinite(value) || !applyValue(value)) updateBgUI();
+      else updateBgUI();
+    });
+  }
+
+  function renderPage(){
+    if (!selected.length) return;
+    const page = selected[pageIndex];
+    const stats = page.stats;
+    // page tabs
+    $('pageTabs').innerHTML = selected.map((p, i) =>
+      "<button class='tab " + (i===pageIndex?"active":"") + "' data-page='" + i + "'>第 " + p.page + " 页</button>"
+    ).join("");
+    $('pageTabs').querySelectorAll('.tab').forEach((btn) => btn.addEventListener('click', () => {
+      pageIndex = parseInt(btn.dataset.page, 10);
+      LIVE_JOB_ID = ""; LIVE_PAGE = null; LIVE_TRACE = null;
+      renderPage();
+    }));
+    // badges
+    const oob = stats.out_of_bounds_segments > 0;
+    const axis = stats.axis_status || axisStatus();
+    const ink = stats.ink_bounds || (page.generator_stats && page.generator_stats.ink_bounds) || {};
+    const inkText = (ink && ink.width_mm !== undefined)
+      ? "文字边界：" + Number(ink.width_mm).toFixed(1) + " × " + Number(ink.height_mm).toFixed(1) + " mm"
+      : "文字边界：—";
+    const traceHint = $('traceInkHint');
+    if (traceHint){
+      traceHint.textContent = "当前页 " + inkText.replace("文字边界：", "") +
+        (ink && ink.min_x !== undefined
+          ? " · (" + Number(ink.min_x).toFixed(1) + ", " + Number(ink.min_y).toFixed(1) +
+            ") → (" + Number(ink.max_x).toFixed(1) + ", " + Number(ink.max_y).toFixed(1) + ") mm"
+          : "");
+    }
+    $('pageBadges').innerHTML =
+      "<span class='badge'>" + page.width_mm.toFixed(0) + " × " + page.height_mm.toFixed(0) + " mm</span>" +
+      "<span class='badge ok'>" + inkText + "</span>" +
+      "<span class='badge " + (oob ? "bad" : "ok") + "'>" + (oob ? "越界 " + stats.out_of_bounds_segments + " 段" : "边界正常") + "</span>" +
+      "<span class='badge'>抬笔 " + stats.pen_lift_count + " 次</span>" +
+      "<span class='badge " + ((stats.flip_x || stats.flip_y || stats.swap_xy) ? "bad" : "") + "'>" + axis + "</span>";
+    renderView();
+    renderStats(stats);
+    // download actions
+    const files = page.files;
+    $('pageActions').innerHTML =
+      "<a class='btn primary' href='" + files.html + "' target='_blank'>▶ 新窗口打开回放</a>" +
+      "<a class='btn ghost' href='" + files.gcode + "' download>下载 .gcode</a>" +
+      "<a class='btn ghost' href='" + files.svg + "' download>下载 .svg</a>" +
+      "<a class='btn ghost' href='" + files.stats + "' download>预览统计 JSON</a>";
+    loadPageElements();
+  }
+
+  // -----------------------------------------------------------------
+  // Milestone 8/9: PDF interactive element box drag & proportional resize
+  // -----------------------------------------------------------------
+  function elemKindLabel(kind){
+    if (kind === 'text') return '文本';
+    if (kind === 'formula') return '公式';
+    if (kind === 'vector') return '矢量';
+    if (kind === 'image') return '图片';
+    return String(kind || '元素');
+  }
+
+  function updateElemPickUI(){
+    const btn = $('elemPickToggle');
+    if (btn){
+      btn.textContent = ELEM_PICK_MODE ? '🧩 框选拖拽元素：开' : '🧩 框选拖拽元素：关';
+      btn.classList.toggle('primary', ELEM_PICK_MODE);
+      btn.setAttribute('aria-pressed', ELEM_PICK_MODE ? 'true' : 'false');
+    }
+    const stage = $('paperStage');
+    if (stage){
+      stage.classList.toggle('elem-pick', ELEM_PICK_MODE);
+    }
+    renderElementToolbar();
+    renderElementOverlay();
+  }
+
+  function setElemPickMode(flag){
+    ELEM_PICK_MODE = !!flag;
+    if (ELEM_PICK_MODE){
+      BG_DRAG_MODE = false;
+      BG_PICK_MODE = false;
+      updateBgUI();
+      if (selected.length && (viewName === 'html' || viewName === 'live')){
+        viewName = 'paper';
+        renderView();
+      }
+    }
+    updateElemPickUI();
+  }
+
+  function elemOrigBox(el){
+    const raw = Array.isArray(el.original_bbox_mm) && el.original_bbox_mm.length >= 4
+      ? el.original_bbox_mm
+      : (Array.isArray(el.bbox_mm) && el.bbox_mm.length >= 4 ? el.bbox_mm : [0, 0, 10, 5]);
+    return [Number(raw[0]) || 0, Number(raw[1]) || 0, Number(raw[2]) || 0, Number(raw[3]) || 0];
+  }
+
+  function elemDraft(el){
+    const ov = ELEM_OVERRIDES[el.id] || {};
+    const enabled = ov.enabled !== undefined ? !!ov.enabled : !!el.enabled;
+    const scale = (ov.scale !== undefined && Number(ov.scale) > 0)
+      ? Number(ov.scale)
+      : (Number(el.scale) > 0 ? Number(el.scale) : 1.0);
+    const dx_mm = ov.dx_mm !== undefined ? Number(ov.dx_mm) : Number(el.dx_mm || 0);
+    const dy_mm = ov.dy_mm !== undefined ? Number(ov.dy_mm) : Number(el.dy_mm || 0);
+    const baseSize = Number(el.original_font_size_mm || el.font_size_mm || 0);
+    const font_size_mm = ov.font_size_mm !== undefined
+      ? Number(ov.font_size_mm)
+      : (baseSize > 0 ? baseSize * scale : Number(el.font_size_mm || 0));
+    const text = ov.text !== undefined ? String(ov.text) : String(el.text || "");
+    return {enabled: enabled, scale: scale, dx_mm: dx_mm, dy_mm: dy_mm, font_size_mm: font_size_mm, text: text};
+  }
+
+  function elemCurrentPageBox(el){
+    const d = elemDraft(el);
+    const ob = elemOrigBox(el);
+    const w = Math.max(1.0, (ob[2] - ob[0]) * d.scale);
+    const h = Math.max(1.0, (ob[3] - ob[1]) * d.scale);
+    const x0 = ob[0] + d.dx_mm;
+    const y0 = ob[1] + d.dy_mm;
+    return [x0, y0, x0 + w, y0 + h];
+  }
+
+  function pageAnchorForWholeScale(){
+    const page = selected[pageIndex];
+    const pw = (page && Number(page.width_mm)) || 210;
+    const ph = (page && Number(page.height_mm)) || 297;
+    const corner = $('pageOrigin') ? $('pageOrigin').value : 'top_left';
+    const ref = originRefValue();
+    if (ref === 'ink_bounds' && page && page.stats && Array.isArray(page.stats.origin_page_xy)){
+      return [Number(page.stats.origin_page_xy[0]) || 0, Number(page.stats.origin_page_xy[1]) || 0];
+    }
+    return [
+      (corner === 'top_right' || corner === 'bottom_right') ? pw : 0,
+      (corner === 'bottom_left' || corner === 'bottom_right') ? ph : 0
+    ];
+  }
+
+  function boxToDisplayMm(box){
+    const cs = contentScaleValue();
+    if (Math.abs(cs - 1.0) <= 1e-6) return box;
+    const a = pageAnchorForWholeScale();
+    return [
+      a[0] + (box[0] - a[0]) * cs,
+      a[1] + (box[1] - a[1]) * cs,
+      a[0] + (box[2] - a[0]) * cs,
+      a[1] + (box[3] - a[1]) * cs
+    ];
+  }
+
+  function setElemDraft(id, patch){
+    const base = PAGE_ELEMENTS.find(function(item){ return item.id === id; });
+    if (!base) return;
+    const cur = Object.assign({}, ELEM_OVERRIDES[id] || {});
+    Object.assign(cur, patch);
+    ELEM_OVERRIDES[id] = cur;
+  }
+
+  function syncElemOverridesFromServer(elements){
+    const next = {};
+    (elements || []).forEach(function(el){
+      const entry = {};
+      if (el.enabled === false) entry.enabled = false;
+      const sc = Number(el.scale || 1.0);
+      if (Number.isFinite(sc) && sc > 0 && Math.abs(sc - 1.0) > 1e-3){
+        entry.scale = Number(sc.toFixed(4));
+      }
+      const dx = Number(el.dx_mm || 0);
+      const dy = Number(el.dy_mm || 0);
+      if (Math.abs(dx) > 1e-3) entry.dx_mm = Number(dx.toFixed(3));
+      if (Math.abs(dy) > 1e-3) entry.dy_mm = Number(dy.toFixed(3));
+      if (el.kind === 'text' && el.original_text !== undefined && String(el.text) !== String(el.original_text)){
+        entry.text = String(el.text);
+      }
+      if (Object.keys(entry).length) next[el.id] = entry;
+    });
+    ELEM_OVERRIDES = next;
+  }
+
+  async function loadPageElements(skipFetchIfLoaded){
+    const panel = $('elemPanel');
+    if (!panel) return;
+    if (!CURRENT_JOB || !selected.length || CURRENT_JOB_KIND !== 'pdf'){
+      panel.style.display = 'none';
+      PAGE_ELEMENTS = [];
+      renderElementOverlay();
+      return;
+    }
+    if (skipFetchIfLoaded && PAGE_ELEMENTS.length){
+      panel.style.display = 'flex';
+      renderElementToolbar();
+      renderElementOverlay();
+      return;
+    }
+    const page = selected[pageIndex];
+    const seq = ++ELEM_LOAD_SEQ;
+    try {
+      const data = await api('/api/job/' + encodeURIComponent(CURRENT_JOB) +
+        '/elements?page=' + encodeURIComponent(page.page));
+      if (seq !== ELEM_LOAD_SEQ) return;
+      if (data.kind && data.kind !== 'pdf'){
+        CURRENT_JOB_KIND = data.kind;
+        panel.style.display = 'none';
+        PAGE_ELEMENTS = [];
+        renderElementOverlay();
+        return;
+      }
+      PAGE_ELEMENTS = data.elements || [];
+      syncElemOverridesFromServer(PAGE_ELEMENTS);
+      const validIds = {};
+      PAGE_ELEMENTS.forEach(function(e){ validIds[e.id] = true; });
+      ELEM_SELECTED_IDS = ELEM_SELECTED_IDS.filter(function(id){ return !!validIds[id]; });
+      ELEM_SELECTED_ID = ELEM_SELECTED_IDS.length ? ELEM_SELECTED_IDS[ELEM_SELECTED_IDS.length - 1] : "";
+      panel.style.display = PAGE_ELEMENTS.length ? 'flex' : 'none';
+      renderElementToolbar();
+      renderElementOverlay();
+    } catch (err) {
+      if (seq === ELEM_LOAD_SEQ){
+        panel.style.display = 'none';
+        PAGE_ELEMENTS = [];
+      }
+    }
+  }
+
+  function isElemSelected(id){
+    return ELEM_SELECTED_IDS.indexOf(id) !== -1;
+  }
+
+  function selectedElems(){
+    const idSet = {};
+    ELEM_SELECTED_IDS.forEach(function(id){ idSet[id] = true; });
+    return PAGE_ELEMENTS.filter(function(el){ return !!idSet[el.id]; });
+  }
+
+  function setElemSelection(ids){
+    const seen = {};
+    const next = [];
+    (ids || []).forEach(function(id){
+      if (id && !seen[id]){
+        seen[id] = true;
+        next.push(id);
+      }
+    });
+    ELEM_SELECTED_IDS = next;
+    ELEM_SELECTED_ID = next.length ? next[next.length - 1] : "";
+    renderElementToolbar();
+    renderElementOverlay();
+  }
+
+  function unionPageBox(elems){
+    if (!elems || !elems.length) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    elems.forEach(function(el){
+      const b = elemCurrentPageBox(el);
+      if (b[0] < x0) x0 = b[0];
+      if (b[1] < y0) y0 = b[1];
+      if (b[2] > x1) x1 = b[2];
+      if (b[3] > y1) y1 = b[3];
+    });
+    return isFinite(x0) ? [x0, y0, x1, y1] : null;
+  }
+
+  function batchScaleSelected(mode, value){
+    // mode === 'mul': multiply each selected element's scale by value (e.g. 1.1 = +10%)
+    // mode === 'set': set each selected element's scale to value (e.g. 1.3 = 130%)
+    const items = selectedElems();
+    if (!items.length || !Number.isFinite(value) || value <= 0) return;
+    const groupAnchor = !!($('elemBatchGroupAnchor') && $('elemBatchGroupAnchor').checked);
+    const ubox = (groupAnchor && items.length >= 2) ? unionPageBox(items) : null;
+    const ax = ubox ? ubox[0] : 0;
+    const ay = ubox ? ubox[1] : 0;
+
+    items.forEach(function(el){
+      const d = elemDraft(el);
+      const ob = elemOrigBox(el);
+      const curBox = elemCurrentPageBox(el);
+      const targetScale = mode === 'mul' ? (d.scale * value) : value;
+      const newScale = Math.max(0.15, Math.min(8.0, Math.round(targetScale * 10000) / 10000));
+      const ratio = newScale / Math.max(1e-6, d.scale);
+      let newDx = d.dx_mm;
+      let newDy = d.dy_mm;
+      if (ubox){
+        const newX0 = ax + (curBox[0] - ax) * ratio;
+        const newY0 = ay + (curBox[1] - ay) * ratio;
+        newDx = Math.round((newX0 - ob[0]) * 100) / 100;
+        newDy = Math.round((newY0 - ob[1]) * 100) / 100;
+      }
+      setElemDraft(el.id, {scale: newScale, dx_mm: newDx, dy_mm: newDy});
+    });
+    renderElementToolbar();
+    renderElementOverlay();
+    if ($('elemAutoApply') && $('elemAutoApply').checked){
+      submitElementOverrides(
+        buildElementOverridesPayload(),
+        "已批量缩放 " + items.length + " 个元素并重绘当前页。"
+      );
+    }
+  }
+
+  function renderElementToolbar(){
+    const summary = $('elemSummary');
+    const info = $('elemActiveInfo');
+    const hideBtn = $('elemToggleHide');
+    const resetOneBtn = $('elemResetOne');
+    const clearBtn = $('elemClearSel');
+    const batchPct = $('elemBatchScalePct');
+    const batchApply = $('elemBatchScaleApply');
+    const total = PAGE_ELEMENTS.length;
+    let enabledCount = 0;
+    let modifiedCount = 0;
+    PAGE_ELEMENTS.forEach(function(el){
+      const d = elemDraft(el);
+      if (d.enabled) enabledCount++;
+      if (ELEM_OVERRIDES[el.id] && Object.keys(ELEM_OVERRIDES[el.id]).length) modifiedCount++;
+    });
+    if (summary){
+      summary.textContent = "已启 " + enabledCount + "/" + total +
+        (ELEM_SELECTED_IDS.length ? (" · 已选 " + ELEM_SELECTED_IDS.length) : "") +
+        (modifiedCount ? (" · 已改 " + modifiedCount + " 项") : "");
+    }
+    const selList = selectedElems();
+    const hasSel = selList.length > 0;
+    if (clearBtn) clearBtn.disabled = !hasSel;
+    if (resetOneBtn){
+      resetOneBtn.disabled = !hasSel;
+      resetOneBtn.textContent = selList.length > 1 ? ("↺ 重置选中 (" + selList.length + ")") : "↺ 重置选中";
+    }
+    if (hideBtn){
+      hideBtn.disabled = !hasSel;
+      if (hasSel){
+        const anyEnabled = selList.some(function(e){ return elemDraft(e).enabled; });
+        hideBtn.textContent = selList.length > 1
+          ? (anyEnabled ? ("👁 批量隐藏 (" + selList.length + ")") : ("👁 批量恢复 (" + selList.length + ")"))
+          : (anyEnabled ? "👁 隐藏选中元素" : "👁 恢复显示元素");
+      } else {
+        hideBtn.textContent = "👁 隐藏/恢复选中";
+      }
+    }
+    document.querySelectorAll('[data-batch-mul]').forEach(function(b){ b.disabled = !hasSel; });
+    if (batchPct) batchPct.disabled = !hasSel;
+    if (batchApply) batchApply.disabled = !hasSel;
+    if (!info) return;
+    if (!hasSel){
+      info.innerHTML = "<span>在空白处<b>拉框批量多选</b>，或按住 <b>Shift/Ctrl 点击多选</b>；拖动框内平移，拖动四角手柄等比例缩放。</span>";
+      return;
+    }
+    if (selList.length > 1){
+      const avgScale = selList.reduce(function(acc, el){ return acc + elemDraft(el).scale; }, 0) / selList.length;
+      info.innerHTML =
+        "<span class='etpill' style='background:#f3e8ff;color:#6d28d9;border-color:#d8b4fe'>批量已选 " + selList.length + " 个元素</span>" +
+        "<span class='etpill'>平均倍率 " + Math.round(avgScale * 100) + "%</span>" +
+        "<span>可直接拖动紫色联合框四角<b>批量等比放大/缩小</b>，或使用下方一键批量倍率。</span>";
+      return;
+    }
+    const activeEl = selList[0];
+    const d = elemDraft(activeEl);
+    const pct = Math.round(d.scale * 100);
+    const sizePill = activeEl.kind === 'text'
+      ? "<span class='etpill'>字号 " + Number(d.font_size_mm || 0).toFixed(1) + " mm</span>"
+      : "";
+    info.innerHTML =
+      "<span class='elemkind " + escAttr(activeEl.kind) + "'>" + escHtml(elemKindLabel(activeEl.kind)) + "</span>" +
+      "<b>" + escHtml(activeEl.label || activeEl.id) + "</b>" +
+      "<span class='etpill'>缩放 " + pct + "%</span>" +
+      sizePill +
+      "<span class='etpill'>偏移 (" + (d.dx_mm >= 0 ? "+" : "") + d.dx_mm.toFixed(1) + ", " +
+        (d.dy_mm >= 0 ? "+" : "") + d.dy_mm.toFixed(1) + ") mm</span>" +
+      (!d.enabled ? "<span class='etpill' style='background:#fde8e7;color:#b42318;border-color:#f5c2be'>已隐藏</span>" : "");
+  }
+
+  function elemTagText(el, d){
+    const pct = Math.round(d.scale * 100) + "%";
+    const sizePart = el.kind === 'text' ? (" · " + Number(d.font_size_mm || 0).toFixed(1) + "mm") : "";
+    const movePart = (Math.abs(d.dx_mm) > 0.05 || Math.abs(d.dy_mm) > 0.05)
+      ? (" · " + (d.dx_mm >= 0 ? "+" : "") + d.dx_mm.toFixed(1) + "," + (d.dy_mm >= 0 ? "+" : "") + d.dy_mm.toFixed(1))
+      : "";
+    return elemKindLabel(el.kind) + " " + pct + sizePart + movePart + (!d.enabled ? " [隐藏]" : "");
+  }
+
+  function renderElementOverlay(){
+    const stage = $('paperStage');
+    if (!stage) return;
+    const overlay = stage.querySelector('.elem-overlay');
+    if (!overlay) return;
+    if (!selected.length || CURRENT_JOB_KIND !== 'pdf' || !PAGE_ELEMENTS.length || !ELEM_PICK_MODE){
+      overlay.innerHTML = "";
+      return;
+    }
+    const page = selected[pageIndex];
+    const pw = Math.max(1, Number(page.width_mm) || 210);
+    const ph = Math.max(1, Number(page.height_mm) || 297);
+    const showHidden = !!($('elemShowHidden') && $('elemShowHidden').checked);
+    const selList = selectedElems();
+    const multi = selList.length > 1;
+
+    const boxesHtml = PAGE_ELEMENTS.map(function(el){
+      const d = elemDraft(el);
+      const active = isElemSelected(el.id);
+      if (!d.enabled && !showHidden && !active) return "";
+      const b = boxToDisplayMm(elemCurrentPageBox(el));
+      const x0 = Math.max(-pw * 0.2, Math.min(pw * 1.2, b[0]));
+      const y0 = Math.max(-ph * 0.2, Math.min(ph * 1.2, b[1]));
+      const w = Math.max(1.2, b[2] - b[0]);
+      const h = Math.max(1.2, b[3] - b[1]);
+      const cls = "elem-box" + (active ? " active" : "") + (d.enabled ? "" : " off");
+      const handles = (active && !multi)
+        ? "<span class='elem-handle' data-ehandle='nw'></span>" +
+          "<span class='elem-handle' data-ehandle='ne'></span>" +
+          "<span class='elem-handle' data-ehandle='sw'></span>" +
+          "<span class='elem-handle' data-ehandle='se'></span>"
+        : "";
+      return "<div class='" + cls + "' data-elem-pick='" + escAttr(el.id) + "' style='" +
+        "left:" + (x0 / pw * 100).toFixed(3) + "%;" +
+        "top:" + (y0 / ph * 100).toFixed(3) + "%;" +
+        "width:" + (w / pw * 100).toFixed(3) + "%;" +
+        "height:" + (h / ph * 100).toFixed(3) + "%;'>" +
+        "<span class='elem-tag'><span class='elem-tag-txt'>" + escHtml(elemTagText(el, d)) + "</span>" +
+        "<button type='button' class='elem-hide-btn' data-elem-hide='" + escAttr(el.id) + "' title='" +
+        (d.enabled ? "隐藏此元素" : "恢复此元素") + "'>" + (d.enabled ? "×" : "↺") + "</button></span>" +
+        handles +
+      "</div>";
+    }).join("");
+
+    let groupHtml = "";
+    if (multi){
+      const u = unionPageBox(selList);
+      if (u){
+        const gd = boxToDisplayMm(u);
+        const gx0 = gd[0], gy0 = gd[1];
+        const gw = Math.max(1.6, gd[2] - gd[0]);
+        const gh = Math.max(1.6, gd[3] - gd[1]);
+        groupHtml =
+          "<div class='elem-group-box' id='elemGroupBox' style='" +
+          "left:" + (gx0 / pw * 100).toFixed(3) + "%;" +
+          "top:" + (gy0 / ph * 100).toFixed(3) + "%;" +
+          "width:" + (gw / pw * 100).toFixed(3) + "%;" +
+          "height:" + (gh / ph * 100).toFixed(3) + "%;'>" +
+          "<span class='elem-group-tag' id='elemGroupTag'>批量选区 · " + selList.length + " 个元素（拖角等比放大）</span>" +
+          "<span class='elem-handle' data-ghandle='nw'></span>" +
+          "<span class='elem-handle' data-ghandle='ne'></span>" +
+          "<span class='elem-handle' data-ghandle='sw'></span>" +
+          "<span class='elem-handle' data-ghandle='se'></span>" +
+          "</div>";
+      }
+    }
+    overlay.innerHTML = boxesHtml + groupHtml;
+  }
+
+  function selectElement(id){
+    setElemSelection(id ? [id] : []);
+  }
+
+  function elemPointerDown(event){
+    if (!ELEM_PICK_MODE || !selected.length || CURRENT_JOB_KIND !== 'pdf') return;
+    const hideBtn = event.target.closest ? event.target.closest('.elem-hide-btn') : null;
+    if (hideBtn && hideBtn.dataset.elemHide){
+      event.preventDefault();
+      event.stopPropagation();
+      const hid = hideBtn.dataset.elemHide;
+      const targetEl = PAGE_ELEMENTS.find(function(e){ return e.id === hid; });
+      if (targetEl){
+        const cur = elemDraft(targetEl);
+        setElemDraft(hid, {enabled: !cur.enabled});
+        setElemSelection([hid]);
+        if ($('elemAutoApply') && $('elemAutoApply').checked){
+          submitElementOverrides(buildElementOverridesPayload());
+        }
+      }
+      return;
+    }
+
+    const stage = $('paperStage');
+    const rect = stage ? stage.getBoundingClientRect() : null;
+    if (!rect || !rect.width || !rect.height) return;
+    const page = selected[pageIndex];
+    const pw = Math.max(1, Number(page.width_mm) || 210);
+    const ph = Math.max(1, Number(page.height_mm) || 297);
+    const cs = Math.max(1e-4, contentScaleValue());
+    const ov = $('elemOverlay');
+
+    // Case 1: Dragging one of the 4 corner handles on the multi-select group box!
+    const gHandle = event.target.closest ? event.target.closest('[data-ghandle]') : null;
+    if (gHandle && gHandle.dataset.ghandle && ELEM_SELECTED_IDS.length >= 2){
+      event.preventDefault();
+      event.stopPropagation();
+      const items = selectedElems();
+      const ubox = unionPageBox(items);
+      if (!ubox) return;
+      ELEM_DRAG = {
+        mode: 'group-resize',
+        handle: gHandle.dataset.ghandle,
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        rect: rect, pw: pw, ph: ph, cs: cs,
+        startGroupBox: ubox,
+        items: items.map(function(el){
+          const d = elemDraft(el);
+          return {
+            id: el.id, el: el,
+            origBox: elemOrigBox(el),
+            startBox: elemCurrentPageBox(el),
+            startScale: d.scale, startDx: d.dx_mm, startDy: d.dy_mm
+          };
+        }),
+        moved: false
+      };
+      if (ov && ov.setPointerCapture){
+        try { ov.setPointerCapture(event.pointerId); } catch (e) {}
+      }
+      return;
+    }
+
+    const handleEl = event.target.closest ? event.target.closest('[data-ehandle]') : null;
+    const boxEl = event.target.closest ? event.target.closest('.elem-box') : null;
+
+    // Case 2: Pointerdown on empty canvas space -> Rubber-band Marquee multi-select!
+    if (!boxEl || !boxEl.dataset.elemPick){
+      event.preventDefault();
+      event.stopPropagation();
+      const additive = !!(event.shiftKey || event.ctrlKey || event.metaKey);
+      const startX = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+      const startY = Math.max(0, Math.min(rect.height, event.clientY - rect.top));
+      const mq = document.createElement('div');
+      mq.className = 'elem-marquee';
+      mq.style.left = startX + 'px';
+      mq.style.top = startY + 'px';
+      mq.style.width = '0px';
+      mq.style.height = '0px';
+      if (ov) ov.appendChild(mq);
+      ELEM_DRAG = {
+        mode: 'marquee',
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        startX: startX, startY: startY,
+        rect: rect, pw: pw, ph: ph, cs: cs,
+        additive: additive,
+        baseSelection: additive ? ELEM_SELECTED_IDS.slice() : [],
+        marqueeEl: mq,
+        moved: false
+      };
+      if (ov && ov.setPointerCapture){
+        try { ov.setPointerCapture(event.pointerId); } catch (e) {}
+      }
+      return;
+    }
+
+    // Case 3: Clicking / dragging an element box (or single-box corner handle).
+    event.preventDefault();
+    event.stopPropagation();
+    const id = boxEl.dataset.elemPick;
+    const el = PAGE_ELEMENTS.find(function(item){ return item.id === id; });
+    if (!el) return;
+
+    const additive = !!(event.shiftKey || event.ctrlKey || event.metaKey);
+    if (additive && !handleEl){
+      if (isElemSelected(id)){
+        setElemSelection(ELEM_SELECTED_IDS.filter(function(x){ return x !== id; }));
+      } else {
+        setElemSelection(ELEM_SELECTED_IDS.concat([id]));
+      }
+      return;
+    }
+
+    if (!isElemSelected(id)){
+      setElemSelection([id]);
+    }
+    const items = selectedElems();
+    if (!items.length) return;
+
+    if (handleEl && items.length === 1){
+      const freshBox = ov ? ov.querySelector('.elem-box.active') : boxEl;
+      const d = elemDraft(el);
+      ELEM_DRAG = {
+        mode: 'resize',
+        handle: handleEl.dataset.ehandle,
+        id: id, el: el, boxEl: freshBox || boxEl,
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        rect: rect, pw: pw, ph: ph, cs: cs,
+        origBox: elemOrigBox(el),
+        startBox: elemCurrentPageBox(el),
+        startScale: d.scale, startDx: d.dx_mm, startDy: d.dy_mm,
+        moved: false
+      };
+      if (ELEM_DRAG.boxEl) ELEM_DRAG.boxEl.classList.add('dragging');
+    } else {
+      // Move 1 OR multiple selected elements together!
+      ELEM_DRAG = {
+        mode: 'move-multi',
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        rect: rect, pw: pw, ph: ph, cs: cs,
+        items: items.map(function(item){
+          const d = elemDraft(item);
+          return {
+            id: item.id, el: item,
+            origBox: elemOrigBox(item),
+            startBox: elemCurrentPageBox(item),
+            startScale: d.scale, startDx: d.dx_mm, startDy: d.dy_mm
+          };
+        }),
+        moved: false
+      };
+    }
+    if (ov && ov.setPointerCapture){
+      try { ov.setPointerCapture(event.pointerId); } catch (e) {}
+    }
+  }
+
+  function updateOverlayBoxesLive(items, pw, ph){
+    const ov = $('elemOverlay');
+    if (!ov) return;
+    items.forEach(function(it){
+      const node = ov.querySelector(".elem-box[data-elem-pick='" + it.id.replace(/'/g, "\\'") + "']");
+      if (!node) return;
+      const d = elemDraft(it.el);
+      const disp = boxToDisplayMm(elemCurrentPageBox(it.el));
+      node.style.left = (disp[0] / pw * 100).toFixed(3) + "%";
+      node.style.top = (disp[1] / ph * 100).toFixed(3) + "%";
+      node.style.width = (Math.max(1.2, disp[2] - disp[0]) / pw * 100).toFixed(3) + "%";
+      node.style.height = (Math.max(1.2, disp[3] - disp[1]) / ph * 100).toFixed(3) + "%";
+      const txt = node.querySelector('.elem-tag-txt');
+      if (txt) txt.textContent = elemTagText(it.el, d);
+    });
+    const gBox = $('elemGroupBox');
+    if (gBox && items.length >= 2){
+      const u = unionPageBox(items.map(function(it){ return it.el; }));
+      if (u){
+        const gd = boxToDisplayMm(u);
+        gBox.style.left = (gd[0] / pw * 100).toFixed(3) + "%";
+        gBox.style.top = (gd[1] / ph * 100).toFixed(3) + "%";
+        gBox.style.width = (Math.max(1.6, gd[2] - gd[0]) / pw * 100).toFixed(3) + "%";
+        gBox.style.height = (Math.max(1.6, gd[3] - gd[1]) / ph * 100).toFixed(3) + "%";
+      }
+    }
+  }
+
+  function elemPointerMove(event){
+    if (!ELEM_DRAG || event.pointerId !== ELEM_DRAG.pointerId) return;
+    event.preventDefault();
+    const st = ELEM_DRAG;
+    const dxPx = event.clientX - st.startClientX;
+    const dyPx = event.clientY - st.startClientY;
+    if (Math.abs(dxPx) > 3 || Math.abs(dyPx) > 3) st.moved = true;
+
+    if (st.mode === 'marquee'){
+      const curX = Math.max(0, Math.min(st.rect.width, event.clientX - st.rect.left));
+      const curY = Math.max(0, Math.min(st.rect.height, event.clientY - st.rect.top));
+      const x0 = Math.min(st.startX, curX), y0 = Math.min(st.startY, curY);
+      const x1 = Math.max(st.startX, curX), y1 = Math.max(st.startY, curY);
+      if (st.marqueeEl){
+        st.marqueeEl.style.left = x0 + 'px';
+        st.marqueeEl.style.top = y0 + 'px';
+        st.marqueeEl.style.width = (x1 - x0) + 'px';
+        st.marqueeEl.style.height = (y1 - y0) + 'px';
+      }
+      if (st.moved){
+        const mx0 = (x0 / st.rect.width) * st.pw;
+        const my0 = (y0 / st.rect.height) * st.ph;
+        const mx1 = (x1 / st.rect.width) * st.pw;
+        const my1 = (y1 / st.rect.height) * st.ph;
+        const showHidden = !!($('elemShowHidden') && $('elemShowHidden').checked);
+        const hits = st.baseSelection.slice();
+        PAGE_ELEMENTS.forEach(function(el){
+          const d = elemDraft(el);
+          if (!d.enabled && !showHidden) return;
+          const b = boxToDisplayMm(elemCurrentPageBox(el));
+          if (b[2] >= mx0 && b[0] <= mx1 && b[3] >= my0 && b[1] <= my1){
+            if (hits.indexOf(el.id) === -1) hits.push(el.id);
+          }
+        });
+        st.hitIds = hits;
+        // Highlight intersecting boxes visually during rubber-band drag.
+        const ov = $('elemOverlay');
+        if (ov){
+          ov.querySelectorAll('.elem-box').forEach(function(node){
+            node.classList.toggle('active', hits.indexOf(node.dataset.elemPick) !== -1);
+          });
+        }
+      }
+      return;
+    }
+
+    const dxPageMm = (dxPx / st.rect.width) * st.pw / st.cs;
+    const dyPageMm = (dyPx / st.rect.height) * st.ph / st.cs;
+
+    if (st.mode === 'move-multi'){
+      st.items.forEach(function(it){
+        const newDx = Math.round((it.startDx + dxPageMm) * 100) / 100;
+        const newDy = Math.round((it.startDy + dyPageMm) * 100) / 100;
+        setElemDraft(it.id, {dx_mm: newDx, dy_mm: newDy});
+      });
+      updateOverlayBoxesLive(st.items, st.pw, st.ph);
+      renderElementToolbar();
+      return;
+    }
+
+    if (st.mode === 'group-resize'){
+      const gb = st.startGroupBox;
+      const gw = Math.max(1.0, gb[2] - gb[0]);
+      const gh = Math.max(1.0, gb[3] - gb[1]);
+      const h = st.handle;
+      const sx = (h === 'nw' || h === 'sw') ? -1 : 1;
+      const sy = (h === 'nw' || h === 'ne') ? -1 : 1;
+      const ax = sx < 0 ? gb[2] : gb[0];
+      const ay = sy < 0 ? gb[3] : gb[1];
+      const cx = (sx < 0 ? gb[0] : gb[2]) + dxPageMm;
+      const cy = (sy < 0 ? gb[1] : gb[3]) + dyPageMm;
+      const vx = sx * gw, vy = sy * gh;
+      const denom = Math.max(1e-6, vx * vx + vy * vy);
+      const ratio = Math.max(0.15, Math.min(8.0, ((cx - ax) * vx + (cy - ay) * vy) / denom));
+
+      st.items.forEach(function(it){
+        const newScale = Math.max(0.15, Math.min(8.0, Math.round(it.startScale * ratio * 10000) / 10000));
+        const actualRatio = newScale / Math.max(1e-6, it.startScale);
+        const newX0 = ax + (it.startBox[0] - ax) * actualRatio;
+        const newY0 = ay + (it.startBox[1] - ay) * actualRatio;
+        const newDx = Math.round((newX0 - it.origBox[0]) * 100) / 100;
+        const newDy = Math.round((newY0 - it.origBox[1]) * 100) / 100;
+        setElemDraft(it.id, {scale: newScale, dx_mm: newDx, dy_mm: newDy});
+      });
+      updateOverlayBoxesLive(st.items, st.pw, st.ph);
+      const gtag = $('elemGroupTag');
+      if (gtag){
+        gtag.textContent = "批量缩放 ×" + Math.round(ratio * 100) + "% · " + st.items.length + " 个元素";
+      }
+      renderElementToolbar();
+      return;
+    }
+
+    // Single-element proportional resize
+    const sb = st.startBox;
+    const sw = Math.max(1.0, sb[2] - sb[0]);
+    const sh = Math.max(1.0, sb[3] - sb[1]);
+    const h = st.handle;
+    const sx = (h === 'nw' || h === 'sw') ? -1 : 1;
+    const sy = (h === 'nw' || h === 'ne') ? -1 : 1;
+    const ax = sx < 0 ? sb[2] : sb[0];
+    const ay = sy < 0 ? sb[3] : sb[1];
+    const cx = (sx < 0 ? sb[0] : sb[2]) + dxPageMm;
+    const cy = (sy < 0 ? sb[1] : sb[3]) + dyPageMm;
+    const vx = sx * sw, vy = sy * sh;
+    const denom = Math.max(1e-6, vx * vx + vy * vy);
+    const ratio = Math.max(0.15, Math.min(8.0, ((cx - ax) * vx + (cy - ay) * vy) / denom));
+    const newScale = Math.max(0.15, Math.min(8.0, Math.round(st.startScale * ratio * 10000) / 10000));
+    const actualRatio = newScale / Math.max(1e-6, st.startScale);
+    const newW = sw * actualRatio;
+    const newH = sh * actualRatio;
+    const newX0 = sx < 0 ? (ax - newW) : ax;
+    const newY0 = sy < 0 ? (ay - newH) : ay;
+    const newDx = Math.round((newX0 - st.origBox[0]) * 100) / 100;
+    const newDy = Math.round((newY0 - st.origBox[1]) * 100) / 100;
+    setElemDraft(st.id, {scale: newScale, dx_mm: newDx, dy_mm: newDy});
+
+    const d = elemDraft(st.el);
+    const disp = boxToDisplayMm(elemCurrentPageBox(st.el));
+    if (st.boxEl){
+      st.boxEl.style.left = (disp[0] / st.pw * 100).toFixed(3) + "%";
+      st.boxEl.style.top = (disp[1] / st.ph * 100).toFixed(3) + "%";
+      st.boxEl.style.width = (Math.max(1.2, disp[2] - disp[0]) / st.pw * 100).toFixed(3) + "%";
+      st.boxEl.style.height = (Math.max(1.2, disp[3] - disp[1]) / st.ph * 100).toFixed(3) + "%";
+      const txt = st.boxEl.querySelector('.elem-tag-txt');
+      if (txt) txt.textContent = elemTagText(st.el, d);
+    }
+    renderElementToolbar();
+  }
+
+  function elemPointerUp(event){
+    if (!ELEM_DRAG || event.pointerId !== ELEM_DRAG.pointerId) return;
+    const st = ELEM_DRAG;
+    ELEM_DRAG = null;
+    if (st.boxEl) st.boxEl.classList.remove('dragging');
+    const ov = $('elemOverlay');
+    if (ov && ov.releasePointerCapture){
+      try { ov.releasePointerCapture(event.pointerId); } catch (e) {}
+    }
+    if (st.mode === 'marquee'){
+      if (st.marqueeEl && st.marqueeEl.parentNode) st.marqueeEl.parentNode.removeChild(st.marqueeEl);
+      if (st.moved){
+        setElemSelection(st.hitIds || st.baseSelection || []);
+      } else if (!st.additive){
+        setElemSelection([]);
+      }
+      return;
+    }
+    if (st.moved && $('elemAutoApply') && $('elemAutoApply').checked){
+      submitElementOverrides(buildElementOverridesPayload());
+    } else {
+      renderElementOverlay();
+    }
+  }
+
+  function buildElementOverridesPayload(){
+    const payload = {};
+    PAGE_ELEMENTS.forEach(function(el){
+      const d = elemDraft(el);
+      const entry = {};
+      if (!d.enabled) entry.enabled = false;
+      if (Number.isFinite(d.scale) && d.scale > 0 && Math.abs(d.scale - 1.0) > 1e-3){
+        entry.scale = Number(d.scale.toFixed(4));
+      }
+      if (Math.abs(d.dx_mm) > 1e-3) entry.dx_mm = Number(d.dx_mm.toFixed(3));
+      if (Math.abs(d.dy_mm) > 1e-3) entry.dy_mm = Number(d.dy_mm.toFixed(3));
+      if (el.kind === 'text'){
+        const origText = el.original_text !== undefined ? String(el.original_text) : String(el.text || "");
+        if (d.text !== origText) entry.text = d.text;
+      }
+      if (Object.keys(entry).length){
+        payload[el.id] = entry;
+      }
+    });
+    return payload;
+  }
+
+  async function submitElementOverrides(overrides, okPrefix){
+    if (!CURRENT_JOB || !selected.length || ELEM_BUSY) return;
+    ELEM_BUSY = true;
+    const applyBtn = $('elemApply');
+    const resetBtn = $('elemReset');
+    if (applyBtn) applyBtn.disabled = true;
+    if (resetBtn) resetBtn.disabled = true;
+    try {
+      const page = selected[pageIndex];
+      const data = await api('/api/job/update_elements', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          job_id: CURRENT_JOB,
+          page: page.page,
+          overrides: overrides,
+          page_origin: $('pageOrigin') ? $('pageOrigin').value : "top_left",
+          origin_reference: originRefValue(),
+          content_scale: contentScaleValue(),
+          flip_x: $('flipX').checked,
+          flip_y: $('flipY').checked,
+          swap_xy: $('swapXY').checked,
+          z_up: parseFloat($('zUp').value),
+          z_down: parseFloat($('zDown').value),
+          z_speed: parseFloat($('zSpeed').value),
+          feed_rate: parseFloat($('feedRate').value),
+          rapid_rate: parseFloat($('rapidRate').value),
+          dwell_down_sec: parseFloat($('dwellDown').value)
+        })
+      });
+      if (data.page_data){
+        selected[pageIndex] = data.page_data;
+      }
+      PAGE_ELEMENTS = data.elements || PAGE_ELEMENTS;
+      syncElemOverridesFromServer(PAGE_ELEMENTS);
+      LIVE_TRACE = null;
+      renderPage();
+      setMsg(okPrefix || data.message || "元素修改已生效，当前页预览与 G-code 已更新。", "ok");
+    } catch (err) {
+      setMsg("元素修改失败：" + err.message, "err");
+    } finally {
+      ELEM_BUSY = false;
+      if (applyBtn) applyBtn.disabled = false;
+      if (resetBtn) resetBtn.disabled = false;
+    }
+  }
+
+  // -----------------------------------------------------------------
+  // Milestone 7: live G-code writing trace canvas
+  // -----------------------------------------------------------------
+  function liveQueryString(){
+    const currentJob = (DEV_STATE && DEV_STATE.current_job_id) || "";
+    // Follow the sender while it is writing the same job (including automatic
+    // page changes in a batch).  Only an explicitly different historical job
+    // pins the query to job_id + page.
+    if (!LIVE_JOB_ID || LIVE_JOB_ID === currentJob) return "";
+    let query = "?job_id=" + encodeURIComponent(LIVE_JOB_ID);
+    if (LIVE_PAGE !== null && LIVE_PAGE !== undefined && LIVE_PAGE !== ""){
+      query += "&page=" + encodeURIComponent(LIVE_PAGE);
+    }
+    return query;
+  }
+
+  function openLiveView(jobId, page){
+    LIVE_JOB_ID = jobId || "";
+    LIVE_PAGE = (page === undefined ? null : page);
+    LIVE_TRACE = null;
+    viewName = "live";
+    if (!selected.length){
+      $('empty').style.display = 'none';
+      $('loading').style.display = 'none';
+      $('content').style.display = 'block';
+    }
+    renderView();
+    const target = $('results') || $('viewTabs');
+    if (target && target.scrollIntoView) {
+      target.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
+  }
+
+  let LIVE_POLL_TIMER = 0;
+  function stopLivePolling(){
+    if (LIVE_POLL_TIMER){ clearTimeout(LIVE_POLL_TIMER); LIVE_POLL_TIMER = 0; }
+  }
+
+  function scheduleLivePolling(){
+    stopLivePolling();
+    if (viewName !== 'live') return;
+    const running = !!(
+      (DEV_STATE && DEV_STATE.status === "RUNNING") ||
+      (LIVE_TRACE && LIVE_TRACE.status === "RUNNING")
+    );
+    LIVE_POLL_TIMER = setTimeout(async function(){
+      LIVE_POLL_TIMER = 0;
+      await refreshLiveTrace();
+      scheduleLivePolling();
+    }, running ? 250 : 1000);
+  }
+
+  async function refreshLiveTrace(){
+    if (LIVE_FETCHING) return;
+    LIVE_FETCHING = true;
+    try {
+      const data = await devApi('/api/device/live_trace' + liveQueryString());
+      LIVE_TRACE = data;
+      if (viewName === 'live'){
+        drawLiveTrace();
+        updateLiveHud();
+      }
+    } catch (err) {
+      if (viewName === 'live'){
+        const msg = $('liveMsg');
+        if (msg){
+          msg.style.display = 'block';
+          msg.textContent = "实时字迹等待中：" + err.message +
+            "（发送当前页或校准卡后自动开始）";
+        }
+      }
+    } finally {
+      LIVE_FETCHING = false;
+    }
+  }
+
+  function liveCanvasMetrics(){
+    const box = $('viewbox');
+    const data = LIVE_TRACE;
+    const widthMm = data ? Number(data.width_mm) || 210 : 210;
+    const heightMm = data ? Number(data.height_mm) || 297 : 297;
+    const availableWidth = Math.max(280, (box && box.clientWidth ? box.clientWidth : 900) - 44);
+    const availableHeight = Math.max(300, Math.min(window.innerHeight * 0.72, 900));
+    const scale = Math.min(availableWidth / widthMm, availableHeight / heightMm);
+    return {
+      widthMm: widthMm, heightMm: heightMm, scale: scale,
+      width: Math.max(1, Math.round(widthMm * scale)),
+      height: Math.max(1, Math.round(heightMm * scale))
+    };
+  }
+
+  function ensureLiveImage(){
+    if (!BG_HAS_BACKGROUND || !BG_STATE.enabled || !BG_STATE.url) return;
+    if (LIVE_IMAGE_URL === BG_STATE.url && LIVE_IMAGE) return;
+    LIVE_IMAGE_URL = BG_STATE.url;
+    const image = new Image();
+    image.onload = function(){ if (viewName === 'live') drawLiveTrace(); };
+    image.src = BG_STATE.url;
+    LIVE_IMAGE = image;
+  }
+
+  function drawLiveOriginCrosshair(ctx, m, origin, originPageXY){
+    // The machine work-zero (G92 X0 Y0) is either one physical paper corner or
+    // one ink-bounds corner (when origin_reference === "ink_bounds").
+    const key = String(origin || "top_left").toLowerCase();
+    const right = key === "top_right" || key === "bottom_right";
+    const bottom = key === "bottom_left" || key === "bottom_right";
+    let cx = right ? m.width : 0;
+    let cy = bottom ? m.height : 0;
+    if (Array.isArray(originPageXY) && originPageXY.length >= 2 &&
+        Number.isFinite(Number(originPageXY[0])) && Number.isFinite(Number(originPageXY[1]))){
+      cx = Math.max(0, Math.min(m.width, Number(originPageXY[0]) * m.scale));
+      cy = Math.max(0, Math.min(m.height, Number(originPageXY[1]) * m.scale));
+    }
+    const arm = Math.max(24, Math.min(52, m.scale * 7));
+    const x0 = Math.max(0, cx - arm), x1 = Math.min(m.width, cx + arm);
+    const y0 = Math.max(0, cy - arm), y1 = Math.min(m.height, cy + arm);
+    ctx.save();
+    ctx.lineCap = "round";
+    // White halo keeps the marker visible on top of ink and backgrounds.
+    ctx.strokeStyle = "rgba(255,255,255,.95)";
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(x0, cy); ctx.lineTo(x1, cy);
+    ctx.moveTo(cx, y0); ctx.lineTo(cx, y1);
+    ctx.stroke();
+    ctx.strokeStyle = "#d61e1e";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x0, cy); ctx.lineTo(x1, cy);
+    ctx.moveTo(cx, y0); ctx.lineTo(cx, y1);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.strokeStyle = "#d61e1e";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+    // Label points towards the page interior, then is clamped inside the canvas.
+    const label = "ORIGIN (0,0)";
+    ctx.font = "bold 14px 'Microsoft YaHei', Arial, sans-serif";
+    const tw = ctx.measureText(label).width;
+    const pad = 7, bw = tw + pad * 2, bh = 22;
+    let lx = right ? cx - arm - 10 - bw : cx + arm + 10;
+    let ly = bottom ? cy - arm - 10 - bh : cy + arm + 10;
+    lx = Math.max(3, Math.min(m.width - bw - 3, lx));
+    ly = Math.max(3, Math.min(m.height - bh - 3, ly));
+    ctx.fillStyle = "rgba(255,255,255,.94)";
+    ctx.fillRect(lx, ly, bw, bh);
+    ctx.strokeStyle = "#d61e1e";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(lx + 0.75, ly + 0.75, bw - 1.5, bh - 1.5);
+    ctx.fillStyle = "#b41616";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, lx + pad, ly + bh / 2 + 0.5);
+    ctx.restore();
+  }
+
+  function drawLiveTrace(){
+    const canvas = $('liveCanvas');
+    if (!canvas) return;
+    const m = liveCanvasMetrics();
+    const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+    canvas.width = Math.round(m.width * dpr);
+    canvas.height = Math.round(m.height * dpr);
+    canvas.style.width = m.width + "px";
+    canvas.style.height = m.height + "px";
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, m.width, m.height);
+    // White paper.
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, m.width, m.height);
+
+    // Optional screen-only custom background (same scale/offset as the preview).
+    ensureLiveImage();
+    if (BG_HAS_BACKGROUND && BG_STATE.enabled && LIVE_IMAGE && LIVE_IMAGE.complete &&
+        LIVE_IMAGE.naturalWidth){
+      const baseW = m.width;
+      const baseH = baseW * (LIVE_IMAGE.naturalHeight / LIVE_IMAGE.naturalWidth);
+      const bgW = baseW * (Number(BG_STATE.scale_x) || 1);
+      const bgH = baseH * (Number(BG_STATE.scale_y) || 1);
+      const centerX = m.width / 2 + (Number(BG_STATE.offset_x_mm) || 0) * m.scale;
+      const centerY = m.height / 2 + (Number(BG_STATE.offset_y_mm) || 0) * m.scale;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, Number(BG_STATE.opacity) || 0.55));
+      ctx.drawImage(LIVE_IMAGE, centerX - bgW / 2, centerY - bgH / 2, bgW, bgH);
+      ctx.restore();
+    }
+
+    // Paper grid: 10 mm minor, 50 mm major.
+    ctx.lineWidth = 1;
+    for (let x = 0; x <= m.widthMm + 0.001; x += 10){
+      const px = x * m.scale;
+      ctx.strokeStyle = (Math.round(x) % 50 === 0) ? "rgba(70,100,140,.20)" : "rgba(70,100,140,.08)";
+      ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, m.height); ctx.stroke();
+    }
+    for (let y = 0; y <= m.heightMm + 0.001; y += 10){
+      const py = y * m.scale;
+      ctx.strokeStyle = (Math.round(y) % 50 === 0) ? "rgba(70,100,140,.20)" : "rgba(70,100,140,.08)";
+      ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(m.width, py); ctx.stroke();
+    }
+
+    // Machine origin (0,0): jumps to the selected paper corner on every remap.
+    // Prefer the sent page's actual mapping, fall back to the live selector.
+    const originCorner = (LIVE_TRACE && LIVE_TRACE.page_origin) ||
+      ($('pageOrigin') ? $('pageOrigin').value : "top_left");
+    const originXY = (LIVE_TRACE && Array.isArray(LIVE_TRACE.origin_page_xy))
+      ? LIVE_TRACE.origin_page_xy : null;
+    drawLiveOriginCrosshair(ctx, m, originCorner, originXY);
+
+    if (!LIVE_TRACE) return;
+    const data = LIVE_TRACE;
+    const currentLine = Number(data.current_source_line) || 0;
+    const segments = data.segments || [];
+
+    // Ink bounding box (green dashed).
+    const ink = data.ink_bounds || {};
+    if (Number.isFinite(Number(ink.min_x)) && Number(ink.max_x) > Number(ink.min_x)){
+      const x0 = Number(ink.min_x) * m.scale;
+      const x1 = Number(ink.max_x) * m.scale;
+      const y0 = Number(ink.min_y) * m.scale;
+      const y1 = Number(ink.max_y) * m.scale;
+      ctx.save();
+      ctx.strokeStyle = "#18a058";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 5]);
+      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(24,160,88,.06)";
+      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.restore();
+    }
+
+    function lineOf(seg){ return Number(seg[5]) || 0; }
+    function isDown(seg){ return !!seg[4]; }
+
+    // Not-written ink: faint grey outline of the whole page.
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "rgba(90,105,125,.22)";
+    ctx.beginPath();
+    for (let i = 0; i < segments.length; i++){
+      const seg = segments[i];
+      if (!isDown(seg) || lineOf(seg) <= currentLine) continue;
+      ctx.moveTo(seg[0] * m.scale, seg[1] * m.scale);
+      ctx.lineTo(seg[2] * m.scale, seg[3] * m.scale);
+    }
+    ctx.stroke();
+
+    // Written ink: deep blue.
+    ctx.lineWidth = 1.7;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#123f8f";
+    ctx.beginPath();
+    for (let i = 0; i < segments.length; i++){
+      const seg = segments[i];
+      if (!isDown(seg) || lineOf(seg) > currentLine) continue;
+      ctx.moveTo(seg[0] * m.scale, seg[1] * m.scale);
+      ctx.lineTo(seg[2] * m.scale, seg[3] * m.scale);
+    }
+    ctx.stroke();
+
+    // Current stroke(s): bright red.
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = "#ff3b30";
+    ctx.beginPath();
+    for (let i = 0; i < segments.length; i++){
+      const seg = segments[i];
+      if (!isDown(seg) || lineOf(seg) !== currentLine) continue;
+      ctx.moveTo(seg[0] * m.scale, seg[1] * m.scale);
+      ctx.lineTo(seg[2] * m.scale, seg[3] * m.scale);
+    }
+    ctx.stroke();
+
+    // Pen tip crosshair.
+    const xy = data.live_page_xy || [];
+    const px = Number(xy[0]);
+    const py = Number(xy[1]);
+    if (Number.isFinite(px) && Number.isFinite(py)){
+      const cx = px * m.scale;
+      const cy = py * m.scale;
+      if (data.pen_is_down){
+        ctx.beginPath();
+        ctx.fillStyle = "#e11900";
+        ctx.arc(cx, cy, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(225,25,0,.35)";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 8.5, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        // Pen-up travel: hollow circle + faded red dashed travel line.
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = "rgba(255,59,48,.55)";
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        let travelStart = null;
+        for (let i = 0; i < segments.length; i++){
+          const seg = segments[i];
+          if (lineOf(seg) === currentLine && !isDown(seg)){
+            travelStart = [seg[0] * m.scale, seg[1] * m.scale];
+          }
+        }
+        if (travelStart){
+          ctx.moveTo(travelStart[0], travelStart[1]);
+          ctx.lineTo(cx, cy);
+          ctx.stroke();
+        }
+        ctx.restore();
+        ctx.beginPath();
+        ctx.fillStyle = "#ffffff";
+        ctx.arc(cx, cy, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#ff3b30";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+  }
+
+  function updateLiveHud(){
+    const hud = $('liveHud');
+    if (!hud) return;
+    const data = LIVE_TRACE;
+    if (!data){
+      hud.innerHTML = "<span class='live-dot'></span><b>实时写字进度</b><span>等待发送…</span>";
+      return;
+    }
+    const pageNo = Math.max(1, (Number(data.current_page_index) || 0) + 1);
+    const totalPages = Math.max(1, Number(data.total_pages) || 1);
+    const pct = Math.max(0, Math.min(100, Number(data.progress_pct) || 0));
+    const line = Number(data.current_source_line) || 0;
+    const totalLines = Number(data.total_source_lines) || 0;
+    const xy = data.live_page_xy || [0, 0];
+    const pen = data.pen_is_down ? "落笔" : "抬笔";
+    const cmd = String(data.current_command || "").slice(0, 46);
+    hud.innerHTML =
+      "<span class='live-dot'></span><b>第 " + pageNo + "/" + totalPages + " 页</b>" +
+      "<span>已写 <b>" + pct.toFixed(1) + "%</b></span>" +
+      "<span>行 <b>" + line + "/" + totalLines + "</b></span>" +
+      "<span>笔尖 (<b>" + Number(xy[0] || 0).toFixed(1) + ", " +
+      Number(xy[1] || 0).toFixed(1) + " mm</b>)</span>" +
+      "<span>" + pen + "</span>" +
+      (cmd ? "<span>当前指令 <code>" + escHtml(cmd) + "</code></span>" : "");
+  }
+
+  function renderLiveView(){
+    const box = $('viewbox');
+    if (!box) return;
+    $('viewTabs').querySelectorAll('.viewtab').forEach(function(btn){
+      btn.classList.toggle('active', btn.dataset.view === 'live');
+    });
+    // You can open the live view even before the first PDF conversion
+    // (e.g. right after sending the 60x60 calibration card).
+    if (!selected.length){
+      $('empty').style.display = 'none';
+      $('loading').style.display = 'none';
+      $('content').style.display = 'block';
+      $('pageTabs').innerHTML = "";
+      $('pageBadges').innerHTML = "";
+      $('statgrid').innerHTML = "";
+      $('pageActions').innerHTML = "";
+    }
+    box.innerHTML =
+      "<div class='live-wrap'>" +
+        "<div class='live-hud' id='liveHud'>" +
+          "<span class='live-dot'></span><b>实时写字进度</b><span>正在读取轨迹…</span>" +
+        "</div>" +
+        "<div class='live-canvas-box' id='liveCanvasBox'><canvas id='liveCanvas'></canvas></div>" +
+        "<div class='live-legend'>" +
+          "<span><i style='border-color:#123f8f'></i>已写笔画（深蓝）</span>" +
+          "<span><i style='border-color:#ff3b30'></i>当前笔画 / 笔尖</span>" +
+          "<span><i style='border-color:rgba(90,105,125,.45)'></i>未写笔画（淡灰）</span>" +
+          "<span><i style='border-color:#18a058;border-top-style:dashed'></i>文字紧致边界 ink_bounds</span>" +
+          "<span><i style='border-color:#d61e1e'></i>机器原点 ORIGIN (0,0)</span>" +
+        "</div>" +
+        "<div class='live-msg' id='liveMsg' style='display:none'></div>" +
+      "</div>";
+    updateLiveHud();
+    drawLiveTrace();
+    refreshLiveTrace().then(scheduleLivePolling);
+  }
+
+  function renderView(){
+    if (viewName === 'live'){ renderLiveView(); return; }
+    stopLivePolling();
+    const page = selected[pageIndex];
+    if (!page) return;
+    const files = page.files;
+    $('viewTabs').querySelectorAll('.viewtab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === viewName);
+    });
+    const box = $('viewbox');
+    if (viewName === 'html'){
+      box.innerHTML = "<iframe title='G-code 书写回放' src='" + files.html + "'></iframe>";
+    } else {
+      const src = files[viewName];
+      const label = {paper:"纸面成稿图",overlay:"原 PDF 叠合图",toolpath:"刀路诊断图"}[viewName] || "";
+      const showBg = BG_HAS_BACKGROUND && !!BG_STATE.enabled;
+      const bgImg = BG_HAS_BACKGROUND
+        ? "<img class='bg-layer' alt='自定义背景' draggable='false' src='" +
+          escAttr(BG_STATE.url) + "'>"
+        : "";
+      const bgBox = BG_HAS_BACKGROUND
+        ? '<div class="bg-box" id="bgBox">' +
+          '<span class="bg-handle" data-handle="n"></span>' +
+          '<span class="bg-handle" data-handle="s"></span>' +
+          '<span class="bg-handle" data-handle="e"></span>' +
+          '<span class="bg-handle" data-handle="w"></span>' +
+          '<span class="bg-handle" data-handle="ne"></span>' +
+          '<span class="bg-handle" data-handle="nw"></span>' +
+          '<span class="bg-handle" data-handle="se"></span>' +
+          '<span class="bg-handle" data-handle="sw"></span>' +
+          '</div>'
+        : "";
+      box.innerHTML =
+        "<div class='paper-stage" + (showBg ? " bg-composite" : "") + (ELEM_PICK_MODE ? " elem-pick" : "") + "' id='paperStage'>" +
+        bgImg +
+        bgBox +
+        "<img class='gcode-layer' alt='" + escAttr(label) + "' draggable='false' src='" +
+        escAttr(src) + "'>" +
+        "<div class='elem-overlay' id='elemOverlay'></div>" +
+        "</div>";
+      const stage = $('paperStage');
+      const elemOv = $('elemOverlay');
+      if (elemOv){
+        elemOv.addEventListener('pointerdown', elemPointerDown);
+        elemOv.addEventListener('pointermove', elemPointerMove);
+        elemOv.addEventListener('pointerup', elemPointerUp);
+        elemOv.addEventListener('pointercancel', elemPointerUp);
+      }
+      stage.addEventListener('pointerdown', bgPointerDown);
+      stage.addEventListener('pointermove', bgPointerMove);
+      stage.addEventListener('pointerup', bgPointerUp);
+      stage.addEventListener('pointercancel', bgPointerUp);
+      stage.addEventListener('wheel', bgWheel, {passive:false});
+      stage.addEventListener('click', function(event){
+        if (ELEM_PICK_MODE || BG_DRAG_MODE || !BG_PICK_MODE) return;
+        if (viewName !== 'overlay' || MODE !== 'pdf') return;
+        const currentPage = selected[pageIndex];
+        const rect = stage.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const x = (event.clientX - rect.left) / rect.width * currentPage.width_mm;
+        const y = (event.clientY - rect.top) / rect.height * currentPage.height_mm;
+        if (!OVERLAYS.length) addOverlay();
+        ACTIVE_OVERLAY = Math.min(ACTIVE_OVERLAY, OVERLAYS.length - 1);
+        const item = OVERLAYS[ACTIVE_OVERLAY];
+        item.page = currentPage.page;
+        item.x_mm = Math.round(Math.max(0, Math.min(currentPage.width_mm, x)) * 10) / 10;
+        item.y_mm = Math.round(Math.max(0, Math.min(currentPage.height_mm, y)) * 10) / 10;
+        renderOverlays();
+        setMsg("已填入第 " + currentPage.page + " 页坐标 X=" + item.x_mm.toFixed(1) +
+          " mm, Y=" + item.y_mm.toFixed(1) + " mm", "ok");
+      });
+      fitPaperStage();
+      renderElementOverlay();
+    }
+    if (BG_HAS_BACKGROUND){
+      if (bgAspectMismatch()){
+        BG_ASPECT_WARNING = "尺寸比例与纸张不同，可用 X/Y 独立拉伸或拖动 8 个手柄对齐。";
+      } else if (BG_ASPECT_WARNING.indexOf("尺寸比例") === 0){
+        BG_ASPECT_WARNING = "";
+      }
+    }
+    updateBgUI();
+  }
+
+  function renderStats(stats){
+    const ink = stats.ink_bounds || {};
+    const inkText = (ink && ink.width_mm !== undefined)
+      ? Number(ink.width_mm).toFixed(2) + " × " + Number(ink.height_mm).toFixed(2) + " mm"
+      : "—";
+    const items = [
+      ["文字边界 (ink_bounds)", inkText],
+      ["落笔长度", stats.pen_down_mm.toFixed(2) + " mm"],
+      ["空跑长度", stats.travel_mm.toFixed(2) + " mm"],
+      ["抬笔次数", String(stats.pen_lift_count)],
+      ["预计耗时", fmtTime(stats.estimated_time_sec)],
+      ["落笔段 / 空跑段", stats.pen_down_segments + " / " + stats.travel_segments],
+      ["落笔阈值", stats.z_down_threshold.toFixed(3) + " mm"],
+      ["纸张范围", stats.bounds_xy.min_x.toFixed(1) + "," + stats.bounds_xy.min_y.toFixed(1) +
+        " → " + stats.bounds_xy.max_x.toFixed(1) + "," + stats.bounds_xy.max_y.toFixed(1) + " mm"],
+      ["轴向状态", stats.axis_status || axisStatus()],
+      ["Z 范围", stats.bounds_z.min_z.toFixed(2) + " … " + stats.bounds_z.max_z.toFixed(2) + " mm"]
+    ];
+    $('statgrid').innerHTML = items.map((it) =>
+      "<div class='stat'><div class='k'>" + it[0] + "</div><div class='v'>" + it[1] + "</div></div>"
+    ).join("");
+  }
+
+  $('viewTabs').querySelectorAll('.viewtab').forEach((btn) => btn.addEventListener('click', () => {
+    viewName = btn.dataset.view;
+    renderView();
+  }));
+
+  $('generate').addEventListener('click', generate);
+  $('calibrate').addEventListener('click', async function(){
+    setMsg('');
+    showLoading(true);
+    try {
+      const fd = new FormData();
+      fd.append('z_up', $('zUp').value);
+      fd.append('z_down', $('zDown').value);
+      fd.append('z_speed', $('zSpeed').value);
+      fd.append('feed_rate', $('feedRate').value);
+    fd.append('rapid_rate', $('rapidRate').value);
+      fd.append('dwell_down_sec', $('dwellDown').value);
+      fd.append('flip_x', $('flipX').checked ? 'true' : 'false');
+      fd.append('flip_y', $('flipY').checked ? 'true' : 'false');
+      fd.append('swap_xy', $('swapXY').checked ? 'true' : 'false');
+      fd.append('page_origin', $('pageOrigin') ? $('pageOrigin').value : 'top_left');
+      fd.append('origin_reference', originRefValue());
+      fd.append('content_scale', String(contentScaleValue()));
+      const data = await api('/api/calibrate', {method:'POST', body:fd});
+      const win = window.open(data.files.html, '_blank');
+      if (!win){
+        setMsg("校准卡已生成（浏览器拦截了新窗口）：" + data.files.html, "ok");
+      } else {
+        setMsg("校准卡已生成：60 × 60 mm，含 4 组 G4 延时与示范汉字。", "ok");
+      }
+    } catch (err) {
+      setMsg("校准卡生成失败：" + err.message, "err");
+    } finally {
+      showLoading(false);
+    }
+  });
+
+  // -----------------------------------------------------------------
+  // Milestone 4: USB device console
+  // -----------------------------------------------------------------
+  const DEV_LABELS = {
+    DISCONNECTED: "未连接", IDLE: "空闲", RUNNING: "运行中", PAUSED: "已暂停",
+    WAITING_PAPER: "等待换纸", STOPPED: "已停止", ERROR: "错误"
+  };
+
+  function escHtml(value){
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  async function devApi(path, body){
+    const options = body === undefined ? {} : {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body)
+    };
+    const res = await fetch(path, options);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || ("HTTP " + res.status));
+    return data;
+  }
+
+  function devReply(text){
+    $('devCmdReply').textContent = text || "";
+  }
+
+  function renderDevice(state){
+    if (!state) return;
+    DEV_STATE = state;
+    const status = state.status || "DISCONNECTED";
+    const connected = !!state.connected;
+    const active = status === "RUNNING" || status === "PAUSED" || status === "WAITING_PAPER";
+
+    const badge = $('devBadge');
+    badge.textContent = (connected ? (state.port || "已连接") + " · " : "") +
+      (DEV_LABELS[status] || status);
+    const liveTab = document.querySelector(".viewtab[data-view='live']");
+    if (liveTab) liveTab.classList.toggle("writing", status === "RUNNING");
+    let badgeClass = "devbadge";
+    if (status === "ERROR") badgeClass += " err";
+    else if (active) badgeClass += " busy";
+    else if (connected) badgeClass += " on";
+    badge.className = badgeClass;
+
+    // Axis mapping is live-editable except mid-job; the backend also returns
+    // 409 for a RUNNING job, this just prevents a pointless round-trip.
+    const axesLocked = status === "RUNNING";
+    ['flipX', 'flipY', 'swapXY', 'pageOrigin', 'originReference'].forEach(function(id){
+      if ($(id)) $(id).disabled = axesLocked;
+    });
+    if (state.axes) {
+      $('axesLiveHint').textContent = "实时轴向：" + axesText(state.axes) +
+        (axesLocked ? " · 运行中不可翻转（暂停/急停后可改）" :
+          " · 勾选即实时生效，无需断开串口");
+    }
+
+    $('devConnect').disabled = connected;
+    $('devDisconnect').disabled = !connected;
+    $('devRefresh').disabled = connected;
+    $('devSendPage').disabled = !connected || active || !selected.length;
+    $('devSendAll').disabled = !connected || active || !selected.length;
+    $('devSendCal').disabled = !connected || active;
+    $('devSendCmd').disabled = !connected;
+    $('devPause').disabled = !connected || status !== "RUNNING";
+    $('devResume').disabled = !connected || status !== "PAUSED";
+    $('devNextPage').disabled = !connected || status !== "WAITING_PAPER";
+    $('devEstop').disabled = !connected;
+
+    const pct = Math.max(0, Math.min(100, Number(state.progress_pct || 0)));
+    $('devProgressFill').style.width = pct.toFixed(2) + "%";
+    const totalPages = Number(state.total_pages || 0);
+    const pageNo = Number(state.current_page_index || -1) + 1;
+    let progressLabel;
+    if (status === "IDLE" && totalPages > 0 && pct >= 100) {
+      progressLabel = "已完成 " + totalPages + " 页 · 100%";
+    } else if (totalPages > 0) {
+      progressLabel = "第 " + Math.max(1, pageNo) + "/" + totalPages + " 页 · " +
+        pct.toFixed(1) + "% · 行 " + Number(state.current_line || 0) + "/" +
+        Number(state.total_lines || 0);
+    } else if (connected) {
+      progressLabel = "已连接 · 空闲";
+    } else {
+      progressLabel = "未连接";
+    }
+    $('devProgressText').textContent = progressLabel;
+    $('devTimeText').textContent = "已用 " + Number(state.elapsed_sec || 0).toFixed(1) +
+      "s · 剩余 " + Number(state.eta_sec || 0).toFixed(1) + "s";
+
+    $('devCurrentCmd').textContent = state.current_command ||
+      (connected ? "空闲，等待发送指令" : "等待连接");
+
+    const banner = $('devWaitBanner');
+    if (status === "WAITING_PAPER") {
+      banner.classList.add('on');
+      $('devWaitText').textContent = state.waiting_message ||
+        "本页已写完并回零，请换好纸后点击【继续写下一页】";
+    } else {
+      banner.classList.remove('on');
+    }
+
+    const pos = state.position || {};
+    $('devMeta').innerHTML =
+      "端口 " + escHtml(state.port || "-") + " · 波特率 " + escHtml(state.baudrate || "-") +
+      "<br>Z up " + Number(state.machine_z_up || 0).toFixed(2) +
+      " / down " + Number(state.machine_z_down || 0).toFixed(2) + " mm" +
+      "<br>估算坐标 X " + Number(pos.x || 0).toFixed(2) +
+      " · Y " + Number(pos.y || 0).toFixed(2) +
+      " · Z " + Number(pos.z || 0).toFixed(2) + " mm";
+
+    renderSpeedLive(state.speed);
+
+    const logs = state.logs || [];
+    const box = $('devLog');
+    box.innerHTML = logs.slice(-70).map(function(item){
+      const level = String(item.level || "info");
+      return "<div class='ln " + escHtml(level) + "'>[" + escHtml(item.time || "") + "] " +
+        escHtml(item.message || "") + "</div>";
+    }).join("") || "<div class='ln'>暂无日志。</div>";
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function pollDevice(){
+    try {
+      const data = await devApi('/api/device/status');
+      renderDevice(data);
+    } catch (err) {
+      // The status poll must never disturb PDF conversion / preview work.
+    }
+    setTimeout(pollDevice, 700);
+  }
+
+  async function loadPorts(){
+    try {
+      const data = await devApi('/api/device/ports');
+      DEV_PORTS = data.ports || [];
+      const select = $('devPort');
+      const previous = select.value;
+      select.innerHTML = "";
+      DEV_PORTS.forEach(function(item){
+        const option = document.createElement('option');
+        option.value = item.port;
+        const prefix = item.is_mock ? "[仿真] " : (item.is_usb_serial ? "[USB推荐] " : "");
+        option.textContent = prefix + item.port + " · " + (item.description || "");
+        select.appendChild(option);
+      });
+      const pick = (previous && DEV_PORTS.some(function(p){ return p.port === previous; }))
+        ? previous
+        : (data.recommended || (DEV_PORTS[0] && DEV_PORTS[0].port) || "mock:grbl");
+      select.value = pick;
+      const chosen = DEV_PORTS.find(function(p){ return p.port === select.value; });
+      $('devPortHint').textContent = chosen
+        ? ((chosen.is_mock ? "无硬件仿真演练：" : (chosen.is_usb_serial ? "USB 串口推荐：" : "")) +
+           (chosen.description || "") + (chosen.hwid ? " · " + chosen.hwid : ""))
+        : "";
+    } catch (err) {
+      $('devPortHint').textContent = "串口读取失败：" + err.message;
+    }
+  }
+
+  async function devPost(path, payload, successText){
+    devReply("通信中…");
+    try {
+      const data = await devApi(path, payload);
+      renderDevice(data);
+      devReply(successText || data.message || "完成");
+      return data;
+    } catch (err) {
+      devReply("失败：" + err.message);
+      return null;
+    }
+  }
+
+  // -----------------------------------------------------------------
+  // Realtime unlimited speed console
+  // -----------------------------------------------------------------
+  const SPEED_FIELDS = [
+    ["feed_rate", "spFeed"],
+    ["rapid_rate", "spRapid"],
+    ["z_speed", "spZ"],
+    ["jog_speed", "spJog"],
+    ["speed_scale", "spScale"]
+  ];
+
+  function collectSpeed(){
+    const payload = {};
+    SPEED_FIELDS.forEach(function(pair){
+      const raw = ($(pair[1]).value || "").trim();
+      if (!raw) return;
+      const value = parseFloat(raw);
+      if (!isFinite(value)) throw new Error(pair[0] + " 必须是有限正数");
+      payload[pair[0]] = value;
+    });
+    return payload;
+  }
+
+  function applySpeedPreset(name){
+    const preset = SPEED_PRESETS[name];
+    if (!preset) return;
+    // Fill both the generation form (④) and the unlimited live panel.  The
+    // user can still freely edit any number afterwards -- no upper bound.
+    $('feedRate').value = preset.feed;
+    $('rapidRate').value = preset.rapid;
+    $('spFeed').value = preset.feed;
+    $('spRapid').value = preset.rapid;
+    const label = name === "fine" ? "精细慢速" : (name === "turbo" ? "极速" : "标准快速");
+    devReply("已填入" + label + "预设：feed=" + preset.feed + " / rapid=" + preset.rapid +
+      " mm/min（可继续手动修改，无上限）");
+  }
+
+  function renderSpeedLive(speed){    if (!speed) return;
+    const scale = Number(speed.speed_scale);
+    const fmt = function(value){ return Number(value || 0).toFixed(3); };
+    const effectiveFeed = (speed.override_feed_rate != null ? Number(speed.override_feed_rate) : Number(speed.feed_rate)) * (isFinite(scale) ? scale : 1);
+    const effectiveRapid = (speed.override_rapid_rate != null ? Number(speed.override_rapid_rate) : Number(speed.rapid_rate)) * (isFinite(scale) ? scale : 1);
+    const effectiveZ = (speed.override_z_speed != null ? Number(speed.override_z_speed) : Number(speed.z_speed)) * (isFinite(scale) ? scale : 1);
+    const overrideText = [speed.override_feed_rate, speed.override_rapid_rate, speed.override_z_speed]
+      .map(function(value){ return value == null ? "—" : fmt(value); }).join(", ");
+    $('devSpeedLive').textContent =
+      "实时速度：feed " + fmt(speed.feed_rate) + " · rapid " + fmt(speed.rapid_rate) +
+      " · z " + fmt(speed.z_speed) + " · jog " + fmt(speed.jog_speed) +
+      " · 倍率 " + (isFinite(scale) ? scale : 1).toFixed(3) + "x" +
+      " → 下一行生效 feed " + fmt(effectiveFeed) + " / rapid " + fmt(effectiveRapid) +
+      " / z " + fmt(effectiveZ) +
+      " · override(" + overrideText + ")";
+  }
+
+  async function applySpeed(){
+    let payload;
+    try {
+      payload = collectSpeed();
+    } catch (err) {
+      devReply("速度无效：" + err.message);
+      return;
+    }
+    // A base value also becomes the absolute live override, so the very next
+    // G-code line already uses the new F value even mid-job.
+    if (payload.feed_rate != null) payload.override_feed_rate = payload.feed_rate;
+    if (payload.rapid_rate != null) payload.override_rapid_rate = payload.rapid_rate;
+    if (payload.z_speed != null) payload.override_z_speed = payload.z_speed;
+    payload.clear_overrides = false;
+    payload.persist = false;
+    const data = await devPost('/api/device/speed', payload,
+      "速度已实时生效（无限制），下一行 G-code 立即使用新 F 值");
+    if (data && data.speed) renderSpeedLive(data.speed);
+  }
+
+  async function resetSpeedScale(){
+    const data = await devPost('/api/device/speed', {
+      speed_scale: 1.0,
+      clear_overrides: true,
+      persist: false
+    }, "已重置实时倍率 1.0x 并清除绝对速度覆写");
+    if (data && data.speed) renderSpeedLive(data.speed);
+  }
+
+  async function feedOverride(action){
+    await devPost('/api/device/feed_override', {action: action},
+      "已下发 GRBL 实时进给倍率字节：" + action);
+  }
+
+  async function devConnect(){
+    const port = $('devPort').value;
+    if (!port) { devReply("请选择串口。"); return; }
+    devReply("正在连接 " + port + " …");
+    try {
+      const data = await devApi('/api/device/connect', {
+        port: port,
+        baudrate: parseInt($('devBaud').value, 10) || 115200,
+        z_up: parseFloat($('zUp').value),
+        z_down: parseFloat($('zDown').value),
+        z_speed: parseFloat($('zSpeed').value),
+        feed_rate: parseFloat($('feedRate').value),
+        rapid_rate: parseFloat($('rapidRate').value),
+        mock_delay_sec: parseFloat($('devMockDelay').value) || 0,
+        flip_x: $('flipX').checked,
+        flip_y: $('flipY').checked,
+        swap_xy: $('swapXY').checked,
+        page_origin: $('pageOrigin') ? $('pageOrigin').value : "top_left",
+        origin_reference: originRefValue(),
+        content_scale: contentScaleValue()
+      });
+      renderDevice(data);
+      devReply("已连接 " + port + "。建议先点【测试抬笔】和 XY 点动确认方向。");
+    } catch (err) {
+      devReply("连接失败：" + err.message);
+    }
+  }
+
+  function devJog(direction){
+    const xy = parseFloat($('devStepXY').value) || 1;
+    const z = parseFloat($('devStepZ').value) || 0.5;
+    let dx = 0, dy = 0, dz = 0;
+    if (direction === "x+") dx = xy;
+    else if (direction === "x-") dx = -xy;
+    else if (direction === "y+") dy = xy;
+    else if (direction === "y-") dy = -xy;
+    else if (direction === "z+") dz = z;
+    else if (direction === "z-") dz = -z;
+    return devPost('/api/device/jog', {dx: dx, dy: dy, dz: dz},
+      "点动完成：X" + dx + " Y" + dy + " Z" + dz + " mm");
+  }
+
+  function devShortcut(name){
+    if (name === "pen_up") return devPost('/api/device/pen', {action: "up"}, "测试抬笔完成");
+    if (name === "pen_down") return devPost('/api/device/pen', {action: "down"}, "测试落笔完成");
+    if (name === "zero") return devPost('/api/device/zero', {axes: "XYZ"}, "当前位置已设为 G92 原点 (XYZ)");
+    if (name === "zero_z") return devPost('/api/device/zero', {axes: "Z"}, "当前高度已设为抬笔基准 Z0");
+    if (name === "home") return devPost('/api/device/home', {}, "已抬笔回原点");
+    if (name === "unlock") return devPost('/api/device/unlock', {}, "已发送 $X 解锁");
+    if (name === "trace") {
+      if (!CURRENT_JOB || !selected.length) {
+        devReply("请先生成 PDF 预览页，再按当前页边界巡边。");
+        return null;
+      }
+      return devPost('/api/device/trace_border',
+        {job_id: CURRENT_JOB, page: selected[pageIndex].page}, "抬笔巡边完成");
+    }
+    return null;
+  }
+
+  $('devRefresh').addEventListener('click', loadPorts);
+  $('devConnect').addEventListener('click', devConnect);
+  $('devDisconnect').addEventListener('click', function(){
+    devPost('/api/device/disconnect', {}, "串口已断开");
+  });
+  document.querySelectorAll('[data-jog]').forEach(function(button){
+    button.addEventListener('click', function(){ devJog(button.dataset.jog); });
+  });
+  document.querySelectorAll('[data-devcmd]').forEach(function(button){
+    button.addEventListener('click', function(){ devShortcut(button.dataset.devcmd); });
+  });
+  $('devSendPage').addEventListener('click', async function(){
+    if (!selected.length) { devReply("请先生成预览页。"); return; }
+    const autoZero = $('devAutoZero') ? $('devAutoZero').checked : true;
+    const data = await devPost('/api/device/send', {
+      job_id: CURRENT_JOB,
+      pages: [selected[pageIndex].page],
+      allow_out_of_bounds: false,
+      auto_advance_pages: false,
+      auto_zero_xyz: autoZero
+    }, autoZero ? "已自动设当前位置为 XYZ 起始原点 (G92) 并开始发送当前预览页" : "已开始发送当前预览页");
+    if (data){
+      openLiveView(data.current_job_id || CURRENT_JOB,
+        data.current_page_key !== undefined && data.current_page_key !== null
+          ? data.current_page_key : selected[pageIndex].page);
+    }
+  });
+  $('devSendAll').addEventListener('click', async function(){
+    if (!selected.length) { devReply("请先生成预览页。"); return; }
+    const autoZero = $('devAutoZero') ? $('devAutoZero').checked : true;
+    const data = await devPost('/api/device/send', {
+      job_id: CURRENT_JOB,
+      pages: "all",
+      allow_out_of_bounds: false,
+      auto_advance_pages: false,
+      auto_zero_xyz: autoZero
+    }, autoZero ? "已自动设当前位置为 XYZ 原点 (G92) 并开始批量发送" : "已开始批量发送，写完一页会停在等待换纸");
+    if (data){
+      openLiveView(data.current_job_id || CURRENT_JOB,
+        data.current_page_key !== undefined && data.current_page_key !== null
+          ? data.current_page_key : (selected[0] && selected[0].page));
+    }
+  });
+  $('devSendCal').addEventListener('click', async function(){
+    const autoZero = $('devAutoZero') ? $('devAutoZero').checked : true;
+    const data = await devPost('/api/device/send', {target: "calibration", auto_zero_xyz: autoZero},
+      autoZero ? "已自动设 XYZ 原点 (G92) 并开始发送 60×60 校准卡" : "已开始发送 60×60 校准卡");
+    if (data){
+      openLiveView(data.current_job_id || data.job_id || "",
+        data.current_page_key !== undefined && data.current_page_key !== null
+          ? data.current_page_key : 1);
+    }
+  });
+  $('devOpenLive').addEventListener('click', function(){
+    openLiveView(LIVE_JOB_ID || (DEV_STATE && DEV_STATE.current_job_id) || "",
+      LIVE_PAGE !== null ? LIVE_PAGE
+        : ((DEV_STATE && DEV_STATE.current_page_key) || (selected[pageIndex] && selected[pageIndex].page) || null));
+  });
+  $('devPause').addEventListener('click', function(){
+    devPost('/api/device/pause', {}, "已发送 ! 暂停");
+  });
+  $('devResume').addEventListener('click', function(){
+    devPost('/api/device/resume', {}, "已发送 ~ 继续");
+  });
+  $('devNextPage').addEventListener('click', function(){
+    devPost('/api/device/next_page', {}, "已确认换纸，继续下一页");
+  });
+  $('devEstop').addEventListener('click', function(){
+    devPost('/api/device/estop', {}, "急停完成：已 Soft Reset、解锁并抬笔");
+  });
+  $('devSpeedApply').addEventListener('click', applySpeed);
+  $('devSpeedReset').addEventListener('click', resetSpeedScale);
+  document.querySelectorAll('[data-speed-preset]').forEach(function(button){
+    button.addEventListener('click', function(){ applySpeedPreset(button.dataset.speedPreset); });
+  });
+  document.querySelectorAll('[data-feed-override]').forEach(function(button){
+    button.addEventListener('click', function(){ feedOverride(button.dataset.feedOverride); });
+  });
+  $('devSendCmd').addEventListener('click', async function(){
+    const command = $('devCommand').value.trim();
+    if (!command) { devReply("请输入一行 G-code 或 $ 指令。"); return; }
+    devReply("发送中…");
+    try {
+      const data = await devApi('/api/device/command', {command: command});
+      const reply = data.reply && data.reply.responses ? data.reply.responses.join(" | ") : "";
+      devReply("已发送 " + command + (reply ? " · GRBL: " + reply : ""));
+      renderDevice(data);
+    } catch (err) {
+      devReply("发送失败：" + err.message);
+    }
+  });
+
+  if ($('contentScalePct')){
+    $('contentScalePct').addEventListener('input', function(){
+      const v = parseFloat(this.value);
+      if (Number.isFinite(v) && v > 0) setContentScalePct(v, true);
+    });
+    $('contentScalePct').addEventListener('change', function(){
+      const v = parseFloat(this.value);
+      if (!Number.isFinite(v) || v <= 0) setContentScalePct(100, true);
+      else setContentScalePct(v, true);
+    });
+  }
+  if ($('contentScaleRange')){
+    $('contentScaleRange').addEventListener('input', function(){
+      const v = parseFloat(this.value);
+      if (Number.isFinite(v) && v > 0){
+        if ($('contentScalePct')) $('contentScalePct').value = String(v);
+        setContentScalePct(v, true);
+      }
+    });
+  }
+  document.querySelectorAll('[data-scale-preset]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      const pct = parseFloat(btn.dataset.scalePreset);
+      if ($('contentScalePct')) $('contentScalePct').value = String(pct);
+      setContentScalePct(pct, true);
+    });
+  });
+
+  $('elemPickToggle').addEventListener('click', function(){
+    setElemPickMode(!ELEM_PICK_MODE);
+  });
+  $('elemSelectTexts').addEventListener('click', function(){
+    const showHidden = !!($('elemShowHidden') && $('elemShowHidden').checked);
+    const ids = PAGE_ELEMENTS
+      .filter(function(el){ return el.kind === 'text' && (elemDraft(el).enabled || showHidden); })
+      .map(function(el){ return el.id; });
+    if (!ELEM_PICK_MODE) setElemPickMode(true);
+    setElemSelection(ids);
+  });
+  $('elemSelectAll').addEventListener('click', function(){
+    const showHidden = !!($('elemShowHidden') && $('elemShowHidden').checked);
+    const ids = PAGE_ELEMENTS
+      .filter(function(el){ return elemDraft(el).enabled || showHidden; })
+      .map(function(el){ return el.id; });
+    if (!ELEM_PICK_MODE) setElemPickMode(true);
+    setElemSelection(ids);
+  });
+  $('elemClearSel').addEventListener('click', function(){
+    setElemSelection([]);
+  });
+  document.querySelectorAll('[data-batch-mul]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      const mul = parseFloat(btn.dataset.batchMul);
+      if (Number.isFinite(mul) && mul > 0) batchScaleSelected('mul', mul);
+    });
+  });
+  if ($('elemBatchScaleApply')){
+    $('elemBatchScaleApply').addEventListener('click', function(){
+      const pct = parseFloat($('elemBatchScalePct').value);
+      if (!Number.isFinite(pct) || pct <= 0) return;
+      batchScaleSelected('set', pct / 100);
+    });
+  }
+  $('elemToggleHide').addEventListener('click', function(){
+    const items = selectedElems();
+    if (!items.length) return;
+    const anyEnabled = items.some(function(e){ return elemDraft(e).enabled; });
+    items.forEach(function(el){ setElemDraft(el.id, {enabled: !anyEnabled}); });
+    renderElementToolbar();
+    renderElementOverlay();
+    if ($('elemAutoApply') && $('elemAutoApply').checked){
+      submitElementOverrides(buildElementOverridesPayload());
+    }
+  });
+  $('elemResetOne').addEventListener('click', function(){
+    const items = selectedElems();
+    if (!items.length) return;
+    items.forEach(function(el){ delete ELEM_OVERRIDES[el.id]; });
+    renderElementToolbar();
+    renderElementOverlay();
+    if ($('elemAutoApply') && $('elemAutoApply').checked){
+      submitElementOverrides(
+        buildElementOverridesPayload(),
+        "已重置选中的 " + items.length + " 个元素为原始位置与大小。"
+      );
+    }
+  });
+  $('elemShowHidden').addEventListener('change', renderElementOverlay);
+  $('elemApply').addEventListener('click', function(){
+    submitElementOverrides(buildElementOverridesPayload());
+  });
+  $('elemReset').addEventListener('click', function(){
+    ELEM_OVERRIDES = {};
+    submitElementOverrides({}, "已重置当前页所有元素为原始位置与大小。");
+  });
+  document.addEventListener('keydown', function(event){
+    if (!ELEM_PICK_MODE || !ELEM_SELECTED_IDS.length || CURRENT_JOB_KIND !== 'pdf') return;
+    const tag = (event.target && event.target.tagName) ? event.target.tagName.toUpperCase() : "";
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (event.key === 'Escape'){
+      event.preventDefault();
+      setElemSelection([]);
+      return;
+    }
+    const items = selectedElems();
+    if (!items.length) return;
+    if (event.key === 'Delete' || event.key === 'Backspace'){
+      event.preventDefault();
+      const anyEnabled = items.some(function(e){ return elemDraft(e).enabled; });
+      items.forEach(function(el){ setElemDraft(el.id, {enabled: !anyEnabled}); });
+      renderElementToolbar();
+      renderElementOverlay();
+      if ($('elemAutoApply') && $('elemAutoApply').checked){
+        submitElementOverrides(buildElementOverridesPayload());
+      }
+      return;
+    }
+    const step = event.shiftKey ? 2.0 : 0.5;
+    let ddx = 0, ddy = 0;
+    if (event.key === 'ArrowLeft') ddx = -step;
+    else if (event.key === 'ArrowRight') ddx = step;
+    else if (event.key === 'ArrowUp') ddy = -step;
+    else if (event.key === 'ArrowDown') ddy = step;
+    else return;
+    event.preventDefault();
+    items.forEach(function(el){
+      const cur = elemDraft(el);
+      setElemDraft(el.id, {
+        dx_mm: Math.round((cur.dx_mm + ddx) * 100) / 100,
+        dy_mm: Math.round((cur.dy_mm + ddy) * 100) / 100
+      });
+    });
+    renderElementToolbar();
+    renderElementOverlay();
+    if ($('elemAutoApply') && $('elemAutoApply').checked){
+      submitElementOverrides(buildElementOverridesPayload());
+    }
+  });
+
+  loadFonts();
+  loadMachineProfile();
+  setSample(true);
+  setMode('pdf');
+  renderOverlays();
+  updateTextStats();
+  updateBgUI();
+  loadBackground();
+  loadPorts();
+  pollDevice();
+})();
+</script>
+</body>
+</html>
+"""
+
+
+__all__ = ["app", "WEB_OUTPUT"]

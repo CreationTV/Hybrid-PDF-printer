@@ -1,0 +1,981 @@
+"""End-to-end PDF -> SVG / G-code / stats pipeline."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
+
+import fitz
+
+from .formula_engine import FormulaEngine, TextSpan, extract_text_spans
+from .gcode_generator import GCodeGenerator
+from .handwrite_engine import HandwritingEngine
+from .models import (
+    BBox,
+    LayerBundle,
+    MachineProfile,
+    PageConversionResult,
+    PipelineConfig,
+    Polyline,
+    bbox_of_points,
+    save_layers_json,
+)
+from .path_optimizer import export_svg, layer_stats, optimize_layer
+from .text_editor_pipeline import layout_text_block
+from .vector_raster_engine import VectorRasterEngine, extract_drawings
+
+PT_TO_MM = 25.4 / 72.0
+
+
+def _normalise_configs(
+    pipeline_config: Union[PipelineConfig, Dict[str, Any], str, Path],
+    machine_profile: Union[MachineProfile, Dict[str, Any], str, Path],
+) -> Tuple[PipelineConfig, MachineProfile]:
+    if isinstance(pipeline_config, PipelineConfig):
+        config = pipeline_config
+    elif isinstance(pipeline_config, dict):
+        config = PipelineConfig.from_dict(pipeline_config)
+    else:
+        config = PipelineConfig.load(pipeline_config)
+    if isinstance(machine_profile, MachineProfile):
+        machine = machine_profile
+    elif isinstance(machine_profile, dict):
+        machine = MachineProfile.from_dict(machine_profile)
+    else:
+        machine = MachineProfile.load(machine_profile)
+    return config, machine
+
+
+class _ProgressReporter:
+    """Emit real pipeline progress events with a monotonically rising percent.
+
+    ``progress_range`` lets a caller reserve part of the 0-100 track for work
+    that happens outside :func:`convert_pdf` (for example G-code preview
+    rendering).  The default is the full 0-100 range, so a plain
+    ``convert_pdf(..., progress_callback=cb)`` call reports 0% -> 100%.
+    """
+
+    # Fraction of a single page spent before each stage starts.  The stages
+    # mirror the real work in the page loop below; the last stage is padded to
+    # 1.0 so page completion lands exactly on the next page boundary.
+    PAGE_STAGE_OFFSETS: Dict[str, float] = {
+        "page_parse": 0.00,
+        "page_formula": 0.10,
+        "page_handwrite": 0.28,
+        "page_raster": 0.58,
+        "page_optimize": 0.84,
+    }
+
+    def __init__(
+        self,
+        callback: Optional[Callable[[Dict[str, Any]], None]],
+        total_pages: int,
+        progress_range: Tuple[float, float] = (0.0, 100.0),
+    ) -> None:
+        self.callback = callback
+        self.total_pages = max(0, int(total_pages))
+        start = float(progress_range[0])
+        end = float(progress_range[1])
+        if end < start:
+            start, end = end, start
+        self.start = max(0.0, min(100.0, start))
+        self.end = max(self.start, min(100.0, end))
+        self._last_percent = self.start
+        self._started_at = time.monotonic()
+
+    def _percent_for_page(self, page_index: int, stage: str) -> float:
+        if self.total_pages <= 0:
+            return self.end
+        offset = self.PAGE_STAGE_OFFSETS.get(stage, 1.0)
+        fraction = (page_index + offset) / self.total_pages
+        fraction = max(0.0, min(1.0, fraction))
+        return self.start + (self.end - self.start) * fraction
+
+    def emit(
+        self,
+        stage: str,
+        current_page: int,
+        page_number: int,
+        message: str,
+        percent: float,
+    ) -> None:
+        if self.callback is None:
+            return
+        value = max(self.start, min(self.end, float(percent)))
+        # Never go backwards, even when a page is skipped or a float rounds.
+        value = max(self._last_percent, value)
+        self._last_percent = value
+        payload: Dict[str, Any] = {
+            "percent": round(value, 4),
+            "current_page": int(current_page),
+            "total_pages": int(self.total_pages),
+            "page_number": int(page_number),
+            "stage": str(stage),
+            "message": str(message),
+            "elapsed_sec": round(time.monotonic() - self._started_at, 3),
+        }
+        try:
+            self.callback(payload)
+        except Exception:
+            # Progress reporting must never abort a real conversion.
+            pass
+
+    def emit_page(
+        self, stage: str, page_index: int, page_number: int, message: str
+    ) -> None:
+        self.emit(
+            stage,
+            page_index + 1,
+            page_number,
+            message,
+            self._percent_for_page(page_index, stage),
+        )
+
+    def emit_done(self, last_page_number: int, message: str) -> None:
+        self.emit("done", self.total_pages, last_page_number, message, self.end)
+
+
+def _span_is_header_footer(span: TextSpan, page_height: float, margin: float) -> bool:
+    box = span.bbox_mm
+    return box[3] <= margin or box[1] >= page_height - margin
+
+
+def _span_is_light(span: TextSpan, threshold: float) -> bool:
+    luma = 0.299 * span.color[0] + 0.587 * span.color[1] + 0.114 * span.color[2]
+    return luma > threshold
+
+
+def _span_is_placeholder(span: TextSpan, patterns: Sequence[str]) -> bool:
+    for pattern in patterns:
+        try:
+            if re.search(pattern, span.text.strip()):
+                return True
+        except re.error:
+            continue
+    return False
+
+
+def _resolve_page_element_overrides(
+    element_overrides: Optional[Dict[Any, Any]], page_number: int
+) -> Dict[str, Dict[str, Any]]:
+    """Normalise per-page or flat ``element_overrides`` into ``{element_id: spec}``."""
+
+    if not isinstance(element_overrides, dict) or not element_overrides:
+        return {}
+    # Check paged layout: {1: {"text_0": {...}}} or {"1": {"text_0": {...}}}
+    for key in (page_number, str(page_number)):
+        bucket = element_overrides.get(key)
+        if isinstance(bucket, dict):
+            return {
+                str(eid): dict(spec)
+                for eid, spec in bucket.items()
+                if isinstance(spec, dict)
+            }
+    # Flat layout: {"text_0": {...}} when none of the top keys look like page numbers
+    if all(not str(k).isdigit() for k in element_overrides.keys()):
+        return {
+            str(eid): dict(spec)
+            for eid, spec in element_overrides.items()
+            if isinstance(spec, dict)
+        }
+    return {}
+
+
+def convert_pdf(
+    pdf_path: Union[str, Path],
+    output_dir: Union[str, Path],
+    pipeline_config: Union[PipelineConfig, Dict[str, Any], str, Path],
+    machine_profile: Union[MachineProfile, Dict[str, Any], str, Path],
+    pages: Optional[Sequence[int]] = None,
+    progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    progress_range: Tuple[float, float] = (0.0, 100.0),
+    manual_overlays: Optional[List[Dict[str, Any]]] = None,
+    element_overrides: Optional[Dict[Any, Any]] = None,
+) -> List[PageConversionResult]:
+    """Convert a PDF into per-page SVG, G-code and stats JSON files.
+
+    Parameters
+    ----------
+    pdf_path:
+        Input PDF.
+    output_dir:
+        Directory for ``page_XX.svg``, ``page_XX.gcode`` and
+        ``page_XX_stats.json``.
+    pipeline_config, machine_profile:
+        Typed configs, raw mappings or YAML paths.
+    pages:
+        Optional 1-based page numbers.  ``None`` converts every page.
+    progress_callback:
+        Optional callable invoked at real execution nodes with a dict holding
+        ``percent`` (0-100, monotonically non-decreasing), ``current_page``,
+        ``total_pages``, ``page_number``, ``stage``, ``message`` and
+        ``elapsed_sec``.
+    progress_range:
+        Optional ``(start, end)`` slice of the 0-100 track used when another
+        stage (e.g. G-code preview rendering) must share the same progress bar.
+        Defaults to ``(0.0, 100.0)``.
+    manual_overlays:
+        Optional list of hand-written annotations merged into the ``text``
+        layer.  Every item is ``{"page": 1, "x_mm": 55.0, "y_mm": 182.0,
+        "text": "J1=15°, J2=-30°", "font_size_mm": 4.0,
+        "max_width_mm": 120.0}`` where ``x_mm`` / ``y_mm`` are the **top-left**
+        anchor of the inserted block.  Overlay text is rendered with the same
+        ``.tfont`` handwriting font and natural jitter as the PDF text.
+    """
+    config, machine = _normalise_configs(pipeline_config, machine_profile)
+    pdf_path = Path(pdf_path)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if not pdf_path.is_file():
+        raise FileNotFoundError(f"PDF not found: {pdf_path}")
+
+    doc = fitz.open(str(pdf_path))
+    try:
+        page_count = len(doc)
+        if pages is None:
+            page_numbers = list(range(1, page_count + 1))
+        else:
+            page_numbers = [int(number) for number in pages]
+            for number in page_numbers:
+                if number < 1 or number > page_count:
+                    raise ValueError(
+                        f"page {number} out of range 1..{page_count} for {pdf_path.name}"
+                    )
+
+        reporter = _ProgressReporter(
+            progress_callback, len(page_numbers), progress_range
+        )
+        reporter.emit("init", 0, 0, "加载 PDF 文档与 .tfont 字库…", reporter.start)
+
+        handwriting = HandwritingEngine(config.handwriting, config.fonts)
+        vector_engine = VectorRasterEngine(config.vector, config.noise_filter, config.images)
+        formula_engine = FormulaEngine(config.formula)
+        gcode_generator = GCodeGenerator(machine)
+        results: List[PageConversionResult] = []
+
+        try:
+            total_selected = len(page_numbers)
+            for page_index, page_number in enumerate(page_numbers):
+                page = doc[page_number - 1]
+                width_mm = float(page.rect.width) * PT_TO_MM
+                height_mm = float(page.rect.height) * PT_TO_MM
+                label = f"第 {page_index + 1}/{total_selected} 页"
+
+                reporter.emit_page(
+                    "page_parse",
+                    page_index,
+                    page_number,
+                    f"{label}：解析 PDF 文本与矢量 / 噪音过滤…",
+                )
+                spans = extract_text_spans(page)
+                drawings = extract_drawings(page)
+
+                reporter.emit_page(
+                    "page_formula",
+                    page_index,
+                    page_number,
+                    f"{label}：复杂数学公式识别与原位单线化…",
+                )
+                formula_result = formula_engine.analyze(page, spans, drawings)
+
+                reporter.emit_page(
+                    "page_handwrite",
+                    page_index,
+                    page_number,
+                    f"{label}：单线手写体排版与防溢出缩放…",
+                )
+                page_overrides = _resolve_page_element_overrides(
+                    element_overrides, page_number
+                )
+                text_spans = _select_text_spans(spans, formula_result, config, height_mm)
+                text_polylines, text_layouts, text_elements = _layout_text_spans(
+                    handwriting,
+                    text_spans,
+                    config,
+                    page_overrides=page_overrides,
+                    page_width_mm=width_mm,
+                )
+                missing_chars: Set[str] = set()
+                system_chars: Set[str] = set()
+                unresolved: Set[str] = set()
+                fonts_used: Set[str] = set()
+                for layout in text_layouts:
+                    missing_chars.update(layout.missing_chars)
+                    system_chars.update(layout.system_fallback_chars)
+                    unresolved.update(layout.unresolved_chars)
+                    fonts_used.update(layout.fonts_used)
+
+                overlay_infos: List[Dict[str, Any]] = []
+                if manual_overlays:
+                    overlay_polylines, overlay_infos = _layout_manual_overlays(
+                        handwriting,
+                        manual_overlays,
+                        page_number,
+                        width_mm,
+                        height_mm,
+                        config,
+                    )
+                    text_polylines.extend(overlay_polylines)
+                    fonts_used.add(Path(config.fonts.primary_font).name)
+                    for info in overlay_infos:
+                        missing_chars.update(info.get("missing_chars") or [])
+                        unresolved.update(info.get("unresolved_chars") or [])
+
+                reporter.emit_page(
+                    "page_raster",
+                    page_index,
+                    page_number,
+                    f"{label}：嵌入 PNG/JPG 位图单线化…",
+                )
+                vector_polylines, vector_stats = vector_engine.build_layer(
+                    drawings,
+                    width_mm,
+                    height_mm,
+                    exclude_indices=formula_result.consumed_drawing_indices,
+                )
+                image_polylines, image_stats = vector_engine.build_image_layer(page, doc)
+
+                # Apply element-level enable/disable, proportional scale, and dx/dy moves
+                # for formula, vector and image elements.
+                page_elements: List[Dict[str, Any]] = list(text_elements)
+
+                formula_polylines_kept: List[Polyline] = []
+                formula_transforms: Dict[int, Tuple[BBox, float, float, float]] = {}
+                disabled_formula_regions: Set[int] = set()
+                for f_idx, region in enumerate(formula_result.regions):
+                    eid = f"formula_{f_idx}"
+                    ov = page_overrides.get(eid, {})
+                    enabled = bool(ov.get("enabled", True))
+                    scale = _parse_positive_scale(ov.get("scale"), default=1.0)
+                    dx_mm, dy_mm = _parse_dx_dy(ov)
+                    orig_box = tuple(float(v) for v in region.bbox_mm)
+                    if not enabled:
+                        disabled_formula_regions.add(f_idx)
+                    else:
+                        formula_transforms[f_idx] = (orig_box, scale, dx_mm, dy_mm)
+                    new_box = _transform_bbox(orig_box, scale, dx_mm, dy_mm)
+                    is_mod = (
+                        not enabled
+                        or abs(scale - 1.0) > 1e-6
+                        or abs(dx_mm) > 1e-6
+                        or abs(dy_mm) > 1e-6
+                    )
+                    page_elements.append(
+                        {
+                            "id": eid,
+                            "kind": "formula",
+                            "label": f"公式块 #{f_idx + 1}",
+                            "text": str(region.text or "")[:80],
+                            "bbox_mm": [round(float(v), 3) for v in new_box],
+                            "original_bbox_mm": [round(float(v), 3) for v in orig_box],
+                            "scale": round(scale, 4),
+                            "dx_mm": round(dx_mm, 3),
+                            "dy_mm": round(dy_mm, 3),
+                            "polylines": int(region.polylines) if enabled else 0,
+                            "enabled": enabled,
+                            "modified": is_mod,
+                        }
+                    )
+                for pl in formula_result.polylines:
+                    reg_no = pl.meta.get("region")
+                    if reg_no is not None and int(reg_no) in disabled_formula_regions:
+                        continue
+                    if reg_no is not None and int(reg_no) in formula_transforms:
+                        orig_box, scale, dx_mm, dy_mm = formula_transforms[int(reg_no)]
+                        pl = _transform_polyline(pl, orig_box, scale, dx_mm, dy_mm)
+                    formula_polylines_kept.append(pl)
+
+                if vector_polylines:
+                    v_ov = page_overrides.get("vector_all", {})
+                    v_enabled = bool(v_ov.get("enabled", True))
+                    v_scale = _parse_positive_scale(v_ov.get("scale"), default=1.0)
+                    v_dx, v_dy = _parse_dx_dy(v_ov)
+                    v_box = bbox_of_points(
+                        pt for pl in vector_polylines for pt in pl.points
+                    )
+                    orig_v_box = (
+                        tuple(float(v) for v in v_box)
+                        if v_box is not None
+                        else (0.0, 0.0, float(width_mm), float(height_mm))
+                    )
+                    new_v_box = _transform_bbox(orig_v_box, v_scale, v_dx, v_dy)
+                    v_mod = (
+                        not v_enabled
+                        or abs(v_scale - 1.0) > 1e-6
+                        or abs(v_dx) > 1e-6
+                        or abs(v_dy) > 1e-6
+                    )
+                    page_elements.append(
+                        {
+                            "id": "vector_all",
+                            "kind": "vector",
+                            "label": f"矢量图形 / 表格线 ({len(vector_polylines)} 条)",
+                            "text": f"{len(vector_polylines)} 条矢量路径",
+                            "bbox_mm": [round(float(v), 3) for v in new_v_box],
+                            "original_bbox_mm": [round(float(v), 3) for v in orig_v_box],
+                            "scale": round(v_scale, 4),
+                            "dx_mm": round(v_dx, 3),
+                            "dy_mm": round(v_dy, 3),
+                            "polylines": len(vector_polylines) if v_enabled else 0,
+                            "enabled": v_enabled,
+                            "modified": v_mod,
+                        }
+                    )
+                    if not v_enabled:
+                        vector_polylines = []
+                    elif abs(v_scale - 1.0) > 1e-6 or abs(v_dx) > 1e-6 or abs(v_dy) > 1e-6:
+                        vector_polylines = [
+                            _transform_polyline(pl, orig_v_box, v_scale, v_dx, v_dy)
+                            for pl in vector_polylines
+                        ]
+
+                disabled_images: Set[int] = set()
+                image_transforms: Dict[int, Tuple[BBox, float, float, float]] = {}
+                for detail in image_stats.get("details", []):
+                    img_idx = int(detail.get("index", 0))
+                    eid = f"image_{img_idx}"
+                    ov = page_overrides.get(eid, {})
+                    enabled = bool(ov.get("enabled", True))
+                    scale = _parse_positive_scale(ov.get("scale"), default=1.0)
+                    dx_mm, dy_mm = _parse_dx_dy(ov)
+                    raw_b = detail.get("bbox_mm", [0.0, 0.0, 0.0, 0.0])
+                    orig_box = (
+                        float(raw_b[0]),
+                        float(raw_b[1]),
+                        float(raw_b[2]),
+                        float(raw_b[3]),
+                    )
+                    if not enabled:
+                        disabled_images.add(img_idx)
+                    else:
+                        image_transforms[img_idx] = (orig_box, scale, dx_mm, dy_mm)
+                    new_box = _transform_bbox(orig_box, scale, dx_mm, dy_mm)
+                    mode_label = "线稿" if detail.get("mode") == "lineart" else "灰度图"
+                    is_mod = (
+                        not enabled
+                        or abs(scale - 1.0) > 1e-6
+                        or abs(dx_mm) > 1e-6
+                        or abs(dy_mm) > 1e-6
+                    )
+                    page_elements.append(
+                        {
+                            "id": eid,
+                            "kind": "image",
+                            "label": f"嵌入图片 #{img_idx + 1} ({mode_label})",
+                            "text": f"{detail.get('width_px', 0)}×{detail.get('height_px', 0)} px · {mode_label}",
+                            "bbox_mm": [round(float(v), 3) for v in new_box],
+                            "original_bbox_mm": [round(float(v), 3) for v in orig_box],
+                            "scale": round(scale, 4),
+                            "dx_mm": round(dx_mm, 3),
+                            "dy_mm": round(dy_mm, 3),
+                            "polylines": int(detail.get("polylines", 0)) if enabled else 0,
+                            "enabled": enabled,
+                            "modified": is_mod,
+                        }
+                    )
+                if disabled_images or any(
+                    abs(t[1] - 1.0) > 1e-6 or abs(t[2]) > 1e-6 or abs(t[3]) > 1e-6
+                    for t in image_transforms.values()
+                ):
+                    transformed_images: List[Polyline] = []
+                    for pl in image_polylines:
+                        idx = int(pl.meta.get("image_index", -1))
+                        if idx in disabled_images:
+                            continue
+                        if idx in image_transforms:
+                            orig_box, scale, dx_mm, dy_mm = image_transforms[idx]
+                            pl = _transform_polyline(pl, orig_box, scale, dx_mm, dy_mm)
+                        transformed_images.append(pl)
+                    image_polylines = transformed_images
+
+                formula_fonts = {
+                    span.font
+                    for span in spans
+                    if span.index in formula_result.consumed_span_indices and span.font
+                }
+                fonts_used.update(f"{font} (formula preserved)" for font in formula_fonts)
+                if config.formula.enabled and formula_polylines_kept:
+                    fonts_used.add("formula: original page render @350dpi")
+
+                reporter.emit_page(
+                    "page_optimize",
+                    page_index,
+                    page_number,
+                    f"{label}：重线去重、路径排序与生成 SVG / G-code…",
+                )
+                raw_layers = LayerBundle(
+                    vector=vector_polylines,
+                    text=text_polylines,
+                    formula=formula_polylines_kept,
+                    image=image_polylines,
+                )
+                layers, optimize_stats = _optimise_layers(raw_layers, config)
+
+                base_name = f"page_{page_number:02d}"
+                svg_path = output_dir / f"{base_name}.svg"
+                gcode_path = output_dir / f"{base_name}.gcode"
+                stats_path = output_dir / f"{base_name}_stats.json"
+
+                if config.output.export_svg:
+                    export_svg(
+                        layers,
+                        width_mm,
+                        height_mm,
+                        svg_path,
+                        decimal_places=config.paths.svg_decimal_places,
+                    )
+                else:
+                    svg_path = None  # type: ignore[assignment]
+
+                warnings: List[str] = []
+                if formula_result.regions and not formula_result.polylines:
+                    warnings.append(
+                        "formula region detected but produced no skeleton polylines"
+                    )
+                if image_stats.get("image_count", 0) and not image_polylines:
+                    warnings.append("embedded image detected but produced no polylines")
+
+                gcode_stats = gcode_generator.generate(
+                    layers,
+                    gcode_path,
+                    source_pdf=str(pdf_path),
+                    page_number=page_number,
+                    used_fonts=sorted(fonts_used),
+                    extra_warnings=warnings,
+                )
+
+                layers_path = save_layers_json(
+                    layers,
+                    output_dir / f"{base_name}_layers.json",
+                    extra={
+                        "page": page_number,
+                        "width_mm": round(width_mm, 4),
+                        "height_mm": round(height_mm, 4),
+                        "source_pdf": str(pdf_path),
+                    },
+                )
+
+                elements_path = output_dir / f"{base_name}_elements.json"
+                with elements_path.open("w", encoding="utf-8") as handle:
+                    json.dump(
+                        {
+                            "page": page_number,
+                            "width_mm": round(width_mm, 4),
+                            "height_mm": round(height_mm, 4),
+                            "elements": page_elements,
+                        },
+                        handle,
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+
+                dedupe_stats = optimize_stats["vector"]["dedupe"] or {
+                    "before_segments": 0,
+                    "after_segments": 0,
+                    "removed_segments": 0,
+                }
+                stats: Dict[str, Any] = {
+                    "page": page_number,
+                    "source_pdf": str(pdf_path),
+                    "width_mm": round(width_mm, 4),
+                    "height_mm": round(height_mm, 4),
+                    "layers": gcode_stats["layers"],
+                    "layer_polylines": {
+                        name: len(getattr(layers, name)) for name in LayerBundle.LAYER_NAMES
+                    },
+                    "total_polylines": gcode_stats["total_polylines"],
+                    "total_segments": gcode_stats["total_segments"],
+                    "pen_down_length_mm": gcode_stats["pen_down_length_mm"],
+                    "travel_length_mm": gcode_stats["travel_length_mm"],
+                    "pen_lift_count": gcode_stats["pen_lift_count"],
+                    "estimated_time_sec": gcode_stats["estimated_time_sec"],
+                    "estimated_time_breakdown": gcode_stats["estimated_time_breakdown"],
+                    "bounds": gcode_stats["bounds"],
+                    "ink_bounds": gcode_stats.get("ink_bounds", {}),
+                    "out_of_bounds": gcode_stats["out_of_bounds"],
+                    "out_of_bounds_details": gcode_stats["out_of_bounds_details"],
+                    "soft_limits": gcode_stats["soft_limits"],
+                    "dedupe": {
+                        **dedupe_stats,
+                        "removed_segments": dedupe_stats.get("removed_segments", 0),
+                        "removed_ratio": round(
+                            dedupe_stats.get("removed_segments", 0)
+                            / max(1, dedupe_stats.get("before_segments", 0)),
+                            4,
+                        ),
+                    },
+                    "optimize": {
+                        name: {
+                            key: value
+                            for key, value in layer_info.items()
+                            if key != "dedupe"
+                        }
+                        for name, layer_info in optimize_stats.items()
+                    },
+                    "filter_stats": {
+                        "vector": vector_stats,
+                        "images": image_stats,
+                        "formula": formula_result.stats,
+                        "text_spans": len(text_spans),
+                        "skipped_spans": len(spans) - len(text_spans),
+                    },
+                    "formula_regions": len(formula_result.regions),
+                    "formula_polylines": len(formula_result.polylines),
+                    "image_count": image_stats.get("image_count", 0),
+                    "manual_overlays": overlay_infos,
+                    "manual_overlay_count": len(overlay_infos),
+                    "axis_status": gcode_stats.get("axis_status"),
+                    "page_origin": gcode_stats.get("page_origin"),
+                    "origin_reference": gcode_stats.get("origin_reference"),
+                    "origin_box": gcode_stats.get("origin_box"),
+                    "origin_page_xy": gcode_stats.get("origin_page_xy"),
+                    "flip_x": gcode_stats.get("flip_x"),
+                    "flip_y": gcode_stats.get("flip_y"),
+                    "swap_xy": gcode_stats.get("swap_xy"),
+                    "elements_count": len(page_elements),
+                    "elements_path": str(elements_path),
+                    "missing_chars": sorted(missing_chars),
+                    "system_fallback_chars": sorted(system_chars),
+                    "unresolved_chars": sorted(unresolved),
+                    "fonts_used": sorted(fonts_used),
+                    "warnings": gcode_stats["warnings"],
+                    "svg_path": str(svg_path) if svg_path else None,
+                    "gcode_path": str(gcode_path),
+                    "stats_path": str(stats_path),
+                    "layers_path": str(layers_path),
+                }
+
+                with stats_path.open("w", encoding="utf-8") as handle:
+                    json.dump(stats, handle, ensure_ascii=False, indent=2)
+
+                results.append(
+                    PageConversionResult(
+                        page_number=page_number,
+                        source_pdf=str(pdf_path),
+                        width_mm=width_mm,
+                        height_mm=height_mm,
+                        layers=layers,
+                        stats=stats,
+                        svg_path=svg_path if svg_path else None,
+                        gcode_path=gcode_path,
+                        stats_path=stats_path,
+                        layers_path=layers_path,
+                        warnings=list(gcode_stats["warnings"]),
+                        missing_chars=sorted(missing_chars),
+                        used_fonts=sorted(fonts_used),
+                    )
+                )
+        finally:
+            handwriting.close()
+        last_page = page_numbers[-1] if page_numbers else 0
+        reporter.emit_done(
+            last_page,
+            f"转换完成：共 {len(results)} 页，已生成 SVG / G-code。",
+        )
+        return results
+    finally:
+        doc.close()
+
+
+def _layout_manual_overlays(
+    engine: HandwritingEngine,
+    overlays: Sequence[Dict[str, Any]],
+    page_number: int,
+    page_width_mm: float,
+    page_height_mm: float,
+    config: PipelineConfig,
+) -> Tuple[List[Polyline], List[Dict[str, Any]]]:
+    """Render user-supplied PDF fill-in annotations into the ``text`` layer.
+
+    Coordinates are top-left millimetres in page space; every block is wrapped
+    to ``max_width_mm`` and clamped inside the page so an accidental coordinate
+    can never push the pen outside the sheet.
+    """
+    polylines: List[Polyline] = []
+    infos: List[Dict[str, Any]] = []
+    for index, item in enumerate(overlays or []):
+        if not isinstance(item, dict):
+            continue
+        try:
+            overlay_page = int(item.get("page", 1))
+        except (TypeError, ValueError):
+            continue
+        if overlay_page != int(page_number):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            x = float(item.get("x_mm", 0.0))
+            y = float(item.get("y_mm", 0.0))
+            font_size = float(item.get("font_size_mm", 5.0))
+            line_spacing = float(item.get("line_spacing", 1.25))
+        except (TypeError, ValueError):
+            continue
+        font_size = max(1.0, min(80.0, font_size))
+        x = max(1.0, min(page_width_mm - 2.0, x))
+        y = max(1.0, min(page_height_mm - 2.0, y))
+        raw_max_width = item.get("max_width_mm")
+        if raw_max_width in (None, ""):
+            max_width = page_width_mm - x - 2.0
+        else:
+            try:
+                max_width = float(raw_max_width)
+            except (TypeError, ValueError):
+                max_width = page_width_mm - x - 2.0
+        max_width = max(5.0, min(page_width_mm - x - 2.0, max_width))
+        align = str(item.get("align") or "left").lower()
+        if align not in {"left", "center", "right"}:
+            align = "left"
+        line_height = font_size * max(0.8, line_spacing)
+        available_height = max(1.0, page_height_mm - y - 2.0)
+        max_lines = max(1, int(available_height / max(1e-6, line_height)))
+
+        block, info = layout_text_block(
+            engine,
+            text,
+            x_mm=x,
+            top_mm=y,
+            font_size_mm=font_size,
+            max_width_mm=max_width,
+            line_spacing=max(0.8, line_spacing),
+            align=align,
+            jitter_seed=int(config.handwriting.jitter_seed) + page_number * 1009 + index,
+            max_lines=max_lines,
+        )
+        polylines.extend(block)
+        infos.append(
+            {
+                "index": index,
+                "page": overlay_page,
+                "x_mm": round(x, 4),
+                "y_mm": round(y, 4),
+                "font_size_mm": round(font_size, 4),
+                "max_width_mm": round(max_width, 4),
+                "align": align,
+                "text": text,
+                "polylines": len(block),
+                "max_lines": max_lines,
+                "truncated": bool(info.get("lines", 0) >= max_lines),
+                **info,
+            }
+        )
+    return polylines, infos
+
+
+def _select_text_spans(
+    spans: Sequence[TextSpan],
+    formula_result: Any,
+    config: PipelineConfig,
+    page_height: float,
+) -> List[TextSpan]:
+    noise = config.noise_filter
+    selected: List[TextSpan] = []
+    for span in spans:
+        if span.index in formula_result.consumed_span_indices:
+            continue
+        if noise.remove_header_footer and _span_is_header_footer(
+            span, page_height, noise.header_footer_margin_mm
+        ):
+            continue
+        if _span_is_light(span, noise.text_luma_threshold):
+            continue
+        if noise.remove_placeholders and _span_is_placeholder(
+            span, noise.placeholder_patterns
+        ):
+            continue
+        if not span.text.strip():
+            continue
+        selected.append(span)
+    return selected
+
+
+def _parse_positive_scale(raw: Any, default: float = 1.0) -> float:
+    if raw in (None, ""):
+        return float(default)
+    try:
+        val = float(raw)
+        if math.isfinite(val) and val > 0.0:
+            return val
+    except (TypeError, ValueError):
+        pass
+    return float(default)
+
+
+def _parse_dx_dy(ov: Dict[str, Any]) -> Tuple[float, float]:
+    try:
+        dx = float(ov.get("dx_mm", 0.0) or 0.0)
+        dy = float(ov.get("dy_mm", 0.0) or 0.0)
+        if not (math.isfinite(dx) and math.isfinite(dy)):
+            return (0.0, 0.0)
+        return (dx, dy)
+    except (TypeError, ValueError):
+        return (0.0, 0.0)
+
+
+def _transform_bbox(orig_box: BBox, scale: float, dx_mm: float, dy_mm: float) -> BBox:
+    bx0, by0, bx1, by1 = (float(v) for v in orig_box)
+    w = (bx1 - bx0) * scale
+    h = (by1 - by0) * scale
+    return (bx0 + dx_mm, by0 + dy_mm, bx0 + dx_mm + w, by0 + dy_mm + h)
+
+
+def _transform_polyline(
+    pl: Polyline, orig_box: BBox, scale: float, dx_mm: float, dy_mm: float
+) -> Polyline:
+    if abs(scale - 1.0) <= 1e-6 and abs(dx_mm) <= 1e-6 and abs(dy_mm) <= 1e-6:
+        return pl
+    ox, oy = float(orig_box[0]), float(orig_box[1])
+    pts = [
+        (ox + (float(x) - ox) * scale + dx_mm, oy + (float(y) - oy) * scale + dy_mm)
+        for x, y in pl.points
+    ]
+    return Polyline(points=pts, closed=pl.closed, layer=pl.layer, meta=dict(pl.meta))
+
+
+def _layout_text_spans(
+    engine: HandwritingEngine,
+    spans: Sequence[TextSpan],
+    config: PipelineConfig,
+    *,
+    page_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
+    page_width_mm: Optional[float] = None,
+) -> Tuple[List[Polyline], List[Any], List[Dict[str, Any]]]:
+    polylines: List[Polyline] = []
+    layouts: List[Any] = []
+    elements: List[Dict[str, Any]] = []
+    overrides = page_overrides or {}
+    for span_index, span in enumerate(spans):
+        eid = f"text_{span.index}"
+        ov = overrides.get(eid, {})
+        enabled = bool(ov.get("enabled", True))
+        raw_size = ov.get("font_size_mm")
+        custom_size: Optional[float] = None
+        if raw_size not in (None, ""):
+            try:
+                val = float(raw_size)
+                if math.isfinite(val) and val > 0:
+                    custom_size = val
+            except (TypeError, ValueError):
+                custom_size = None
+        raw_scale = ov.get("scale")
+        has_box_scale = raw_scale not in (None, "")
+        box_scale = _parse_positive_scale(raw_scale, default=1.0)
+        raw_text = ov.get("text")
+        override_text = str(raw_text) if raw_text is not None else None
+        dx_mm, dy_mm = _parse_dx_dy(ov)
+
+        effective_text = span.text if override_text is None else override_text
+        if custom_size is not None:
+            effective_size = custom_size
+            effective_scale = custom_size / max(1e-6, float(span.size_mm))
+        else:
+            effective_scale = box_scale
+            effective_size = float(span.size_mm) * box_scale
+
+        is_modified = (
+            custom_size is not None
+            or (has_box_scale and abs(box_scale - 1.0) > 1e-6)
+            or override_text is not None
+            or abs(dx_mm) > 1e-6
+            or abs(dy_mm) > 1e-6
+        )
+
+        # Always compute the unscaled rendered bbox so box-drag scaling and
+        # translation match the exact on-canvas rectangle down to 0.001 mm.
+        orig_rendered_bbox = tuple(float(v) for v in span.bbox_mm)
+        rendered_bbox = orig_rendered_bbox
+        poly_count = 0
+
+        if enabled and effective_text.strip():
+            if custom_size is not None and not has_box_scale:
+                layout = engine.layout_span(
+                    span,
+                    span_index=span_index,
+                    font_size_mm=custom_size,
+                    override_text=override_text,
+                    dx_mm=dx_mm,
+                    dy_mm=dy_mm,
+                    page_width_mm=page_width_mm,
+                )
+                layouts.append(layout)
+                polylines.extend(layout.polylines)
+                poly_count = len(layout.polylines)
+                if layout.bbox is not None:
+                    rendered_bbox = layout.bbox
+            else:
+                base_layout = engine.layout_span(
+                    span,
+                    span_index=span_index,
+                    override_text=override_text,
+                    page_width_mm=page_width_mm,
+                )
+                if base_layout.bbox is not None:
+                    orig_rendered_bbox = tuple(float(v) for v in base_layout.bbox)
+                transformed = [
+                    _transform_polyline(pl, orig_rendered_bbox, box_scale, dx_mm, dy_mm)
+                    for pl in base_layout.polylines
+                ]
+                layouts.append(base_layout)
+                polylines.extend(transformed)
+                poly_count = len(transformed)
+                rendered_bbox = _transform_bbox(orig_rendered_bbox, box_scale, dx_mm, dy_mm)
+        else:
+            # Even when disabled, keep transformed bbox accurate so the user
+            # can see and restore hidden boxes in their last dragged spot.
+            rendered_bbox = _transform_bbox(orig_rendered_bbox, effective_scale, dx_mm, dy_mm)
+
+        preview_text = effective_text.strip()
+        short_label = preview_text[:28] + ("…" if len(preview_text) > 28 else "")
+        elements.append(
+            {
+                "id": eid,
+                "kind": "text",
+                "span_index": int(span.index),
+                "label": short_label or "(空文本)",
+                "text": effective_text,
+                "original_text": span.text,
+                "bbox_mm": [round(float(v), 3) for v in rendered_bbox],
+                "original_bbox_mm": [round(float(v), 3) for v in orig_rendered_bbox],
+                "origin_mm": [round(float(v), 3) for v in span.origin_mm],
+                "font": span.font,
+                "font_size_mm": round(float(effective_size), 3),
+                "original_font_size_mm": round(float(span.size_mm), 3),
+                "scale": round(float(effective_scale), 4),
+                "size_pt": round(float(effective_size) / PT_TO_MM, 2),
+                "dx_mm": round(dx_mm, 3),
+                "dy_mm": round(dy_mm, 3),
+                "enabled": enabled,
+                "modified": bool(is_modified or not enabled),
+                "polylines": poly_count,
+            }
+        )
+    return polylines, layouts, elements
+
+
+def _optimise_layers(
+    layers: LayerBundle, config: PipelineConfig
+) -> Tuple[LayerBundle, Dict[str, Dict[str, Any]]]:
+    optimised = LayerBundle()
+    stats: Dict[str, Dict[str, Any]] = {}
+    for name, polylines in layers.items():
+        if name == "vector":
+            result, info = optimize_layer(
+                name, polylines, config.paths, dedupe=True, merge=True
+            )
+        elif name == "text":
+            result, info = optimize_layer(
+                name, polylines, config.paths, dedupe=False, merge=True
+            )
+        else:
+            result, info = optimize_layer(
+                name, polylines, config.paths, dedupe=False, merge=True
+            )
+        setattr(optimised, name, result)
+        stats[name] = info
+    return optimised, stats
