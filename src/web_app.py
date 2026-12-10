@@ -4494,6 +4494,27 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 #elemBatchBar .batch-v{color:#5b7195}
 :root[data-theme="dark"] #elemBatchBar .batch-k{color:#C9D6E8}
 :root[data-theme="dark"] #elemBatchBar .batch-v{color:#A8BAD2}
+
+/* ===== 第 8 轮：仿真参数调节 UI 收进右侧边栏 ===== */
+@media (min-width:1200px){
+  #content[style*="display: block"],#content[style*="display:block"]{grid-template-columns:minmax(0,1fr) 326px;column-gap:0;padding:0 0 8px}
+  #viewbox{grid-column:1;grid-row:1;height:100%;min-height:0;padding:8px 12px 0;overflow:hidden}
+  .side-rail{grid-column:2;grid-row:1;height:100%;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:8px 12px 12px;border-left:1px solid var(--color-line);background:var(--color-surface)}
+  .side-rail > *{width:100%;margin:0;padding-left:0;padding-right:0;flex:0 0 auto}
+  .side-rail #pagebar{padding-top:2px}
+  .side-rail #elemPanel{border:1px solid var(--color-line);border-radius:10px;padding:8px;background:var(--color-surface-2)}
+  .side-rail #elemPanel .etrow{display:grid;grid-template-columns:1fr 1fr;gap:6px;align-items:center}
+  .side-rail #elemPanel .etinfo{grid-column:1/-1;flex:1 1 auto;font-size:var(--fs-11)}
+  .side-rail #elemPanel .etrow .btn{width:100%}
+  .side-rail #elemPanel .etrow .chk{min-height:26px;padding-left:2px}
+  .side-rail #elemBatchBar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;align-items:center}
+  .side-rail #elemBatchBar .batch-k,.side-rail #elemBatchBar .batch-v{grid-column:1/-1;margin:0}
+  .side-rail #elemBatchBar input{width:100%}
+  .side-rail #statgrid{max-height:none;overflow:visible;grid-template-columns:1fr}
+  .side-rail #pageActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .side-rail #scaleBar{margin-top:0}
+}
+@media (max-width:1199px){ .side-rail{padding:6px 14px;display:flex;flex-direction:column;gap:8px} }
 </style>
 </head>
 <body>
@@ -4797,58 +4818,60 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
     </div>
     <div id="content" style="display:none">
       <div id="msg" class="msg"></div>
-      <div class="pagebar">
-        <div class="tabs" id="pageTabs"></div>
-        <div class="badges" id="pageBadges"></div>
-      </div>
-      <div class="viewtabs" id="viewTabs">
-        <button class="viewtab active" data-view="paper">纸面成稿图</button>
-        <button class="viewtab" data-view="overlay">原 PDF 叠合图</button>
-        <button class="viewtab" data-view="toolpath">刀路诊断图</button>
-        <button class="viewtab" data-view="html">交互式书写回放</button>
-      </div>
-      <div class="scalebar" id="scaleBar">
-        <span class="sclabel">📐 整页等比例缩放 (%)</span>
-        <input type="number" id="contentScalePct" value="100" step="1" min="1" title="整页内容等比例缩放百分比，修改后立即重算 G-code 与预览">
-        <input type="range" id="contentScaleRange" min="10" max="250" step="1" value="100">
-        <button class="btn ghost" type="button" data-scale-preset="50">50%</button>
-        <button class="btn ghost" type="button" data-scale-preset="75">75%</button>
-        <button class="btn ghost" type="button" data-scale-preset="100">100%</button>
-        <button class="btn ghost" type="button" data-scale-preset="125">125%</button>
-        <button class="btn ghost" type="button" data-scale-preset="150">150%</button>
-      </div>
-      <div class="elemtoolbar" id="elemPanel" style="display:none">
-        <div class="etrow">
-          <button class="btn ghost primary" id="elemPickToggle" type="button" aria-pressed="true">🧩 框选拖拽元素：开</button>
-          <div class="etinfo" id="elemActiveInfo">空白处拉框批量多选，或按住 Shift/Ctrl 点击多选；拖动框内平移，拖动四角手柄等比例缩放。</div>
-          <span class="bgsum" id="elemSummary">0 个元素</span>
+              <div class="viewbox" id="viewbox"></div>
+<div class="side-rail" id="sideRail">
+        <div class="pagebar">
+          <div class="tabs" id="pageTabs"></div>
+          <div class="badges" id="pageBadges"></div>
         </div>
-        <div class="etrow">
-          <button class="btn ghost" id="elemSelectTexts" type="button" title="一键选中本页全部文本元素">全选文字</button>
-          <button class="btn ghost" id="elemSelectAll" type="button" title="一键选中本页全部可见元素">全选全部</button>
-          <button class="btn ghost" id="elemClearSel" type="button" disabled>取消选区</button>
-          <button class="btn ghost" id="elemToggleHide" type="button" disabled>👁 隐藏/恢复选中</button>
-          <button class="btn ghost" id="elemResetOne" type="button" disabled>↺ 重置选中</button>
-          <button class="btn primary" id="elemApply" type="button">✓ 应用修改重绘</button>
-          <button class="btn ghost" id="elemReset" type="button">↺ 重置本页全部</button>
-          <label class="chk"><input type="checkbox" id="elemAutoApply" checked> 松手自动重绘</label>
-          <label class="chk"><input type="checkbox" id="elemShowHidden"> 显示已隐藏框</label>
+        <div class="viewtabs" id="viewTabs">
+          <button class="viewtab active" data-view="paper">纸面成稿图</button>
+          <button class="viewtab" data-view="overlay">原 PDF 叠合图</button>
+          <button class="viewtab" data-view="toolpath">刀路诊断图</button>
+          <button class="viewtab" data-view="html">交互式书写回放</button>
         </div>
-        <div class="elembatchbar" id="elemBatchBar">
-          <span class="batch-k" style="font-size:12px;font-weight:700">🔍 批量缩放选中项：</span>
-          <button class="btn ghost" type="button" data-batch-mul="0.9" disabled>−10%</button>
-          <button class="btn ghost" type="button" data-batch-mul="1.1" disabled>+10%</button>
-          <button class="btn ghost" type="button" data-batch-mul="1.2" disabled>+20%</button>
-          <button class="btn ghost" type="button" data-batch-mul="1.5" disabled>+50%</button>
-          <span class="batch-v" style="font-size:12px;margin-left:4px">设为倍率(%)</span>
-          <input type="number" id="elemBatchScalePct" value="120" step="5" min="15" max="800" disabled>
-          <button class="btn ghost primary" id="elemBatchScaleApply" type="button" disabled>✓ 批量缩放</button>
-          <label class="chk" title="勾选时以选区联合框左上角为锚点同步放大间距，避免多行放大后重叠；取消勾选时每个元素在各自原地缩放"><input type="checkbox" id="elemBatchGroupAnchor" checked> 整体间距联动</label>
+        <div class="scalebar" id="scaleBar">
+          <span class="sclabel">📐 整页等比例缩放 (%)</span>
+          <input type="number" id="contentScalePct" value="100" step="1" min="1" title="整页内容等比例缩放百分比，修改后立即重算 G-code 与预览">
+          <input type="range" id="contentScaleRange" min="10" max="250" step="1" value="100">
+          <button class="btn ghost" type="button" data-scale-preset="50">50%</button>
+          <button class="btn ghost" type="button" data-scale-preset="75">75%</button>
+          <button class="btn ghost" type="button" data-scale-preset="100">100%</button>
+          <button class="btn ghost" type="button" data-scale-preset="125">125%</button>
+          <button class="btn ghost" type="button" data-scale-preset="150">150%</button>
         </div>
+        <div class="elemtoolbar" id="elemPanel" style="display:none">
+          <div class="etrow">
+            <button class="btn ghost primary" id="elemPickToggle" type="button" aria-pressed="true">🧩 框选拖拽元素：开</button>
+            <div class="etinfo" id="elemActiveInfo">空白处拉框批量多选，或按住 Shift/Ctrl 点击多选；拖动框内平移，拖动四角手柄等比例缩放。</div>
+            <span class="bgsum" id="elemSummary">0 个元素</span>
+          </div>
+          <div class="etrow">
+            <button class="btn ghost" id="elemSelectTexts" type="button" title="一键选中本页全部文本元素">全选文字</button>
+            <button class="btn ghost" id="elemSelectAll" type="button" title="一键选中本页全部可见元素">全选全部</button>
+            <button class="btn ghost" id="elemClearSel" type="button" disabled>取消选区</button>
+            <button class="btn ghost" id="elemToggleHide" type="button" disabled>👁 隐藏/恢复选中</button>
+            <button class="btn ghost" id="elemResetOne" type="button" disabled>↺ 重置选中</button>
+            <button class="btn primary" id="elemApply" type="button">✓ 应用修改重绘</button>
+            <button class="btn ghost" id="elemReset" type="button">↺ 重置本页全部</button>
+            <label class="chk"><input type="checkbox" id="elemAutoApply" checked> 松手自动重绘</label>
+            <label class="chk"><input type="checkbox" id="elemShowHidden"> 显示已隐藏框</label>
+          </div>
+          <div class="elembatchbar" id="elemBatchBar">
+            <span class="batch-k" style="font-size:12px;font-weight:700">🔍 批量缩放选中项：</span>
+            <button class="btn ghost" type="button" data-batch-mul="0.9" disabled>−10%</button>
+            <button class="btn ghost" type="button" data-batch-mul="1.1" disabled>+10%</button>
+            <button class="btn ghost" type="button" data-batch-mul="1.2" disabled>+20%</button>
+            <button class="btn ghost" type="button" data-batch-mul="1.5" disabled>+50%</button>
+            <span class="batch-v" style="font-size:12px;margin-left:4px">设为倍率(%)</span>
+            <input type="number" id="elemBatchScalePct" value="120" step="5" min="15" max="800" disabled>
+            <button class="btn ghost primary" id="elemBatchScaleApply" type="button" disabled>✓ 批量缩放</button>
+            <label class="chk" title="勾选时以选区联合框左上角为锚点同步放大间距，避免多行放大后重叠；取消勾选时每个元素在各自原地缩放"><input type="checkbox" id="elemBatchGroupAnchor" checked> 整体间距联动</label>
+          </div>
+        </div>
+        <div class="statgrid" id="statgrid"></div>
+        <div class="actions" id="pageActions"></div>
       </div>
-      <div class="viewbox" id="viewbox"></div>
-      <div class="statgrid" id="statgrid"></div>
-      <div class="actions" id="pageActions"></div>
     </div>
     <div class="loading" id="loading" style="display:none">
       <div class="spinner"></div>
