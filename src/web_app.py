@@ -4694,6 +4694,22 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .form-body > #accPreviewHead{order:-6}
 .form-body > #sideRail{order:-5}
 .form-body > #accConvertHead{order:-4}
+
+/* ===== 第 16 轮：复选框文字不再被方框压住 + 预览滚轮缩放 ===== */
+.side-rail #elemPanel .etrow .chk,
+.side-rail #elemBatchBar .chk,
+.elemtoolbar .chk{padding-left:24px!important;padding-right:8px!important;min-height:26px;display:inline-flex;align-items:center}
+.side-rail #elemPanel .etrow .chk{justify-content:flex-start;white-space:nowrap}
+.side-rail #elemBatchBar .chk{justify-content:flex-start;white-space:nowrap}
+.vzoom-hint{margin-left:auto;display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-11);color:var(--color-muted);white-space:nowrap}
+.vzoom-hint b{font-weight:600;color:var(--color-text);font-variant-numeric:tabular-nums}
+.viewbox.zoomed{align-items:flex-start;justify-content:flex-start;padding:12px}
+#content[style*="display: block"] #viewbox,#content[style*="display:block"] #viewbox,#viewbox.zoomed{overflow:auto!important}
+
+/* 第 16 轮修正：批量缩放栏里 input{width:100%} 把复选框也拉宽了（319px 的白色块压住文字），只让数字输入占满 */
+.side-rail #elemBatchBar input[type="checkbox"]{width:24px!important;height:24px!important;min-width:24px!important;
+  left:0!important;top:50%!important;transform:translateY(-50%)!important;margin:0!important}
+.side-rail #elemBatchBar input[type="number"]{width:100%}
 </style>
 </head>
 <body>
@@ -4988,6 +5004,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
           <button class="btn ghost" type="button" data-scale-preset="100">100%</button>
           <button class="btn ghost" type="button" data-scale-preset="125">125%</button>
           <button class="btn ghost" type="button" data-scale-preset="150">150%</button>
+          <span class="vzoom-hint" id="vzoomHint" title="在预览上滚动鼠标滚轮缩放；双击空白处恢复 100%">🖱 滚轮缩放 · 双击复位 <b id="vzoomPct">100%</b></span>
         </div>
         <div class="elemtoolbar" id="elemPanel" style="display:none">
           <div class="etrow">
@@ -8831,6 +8848,53 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   if(sv==='device'&&typeof window.setView==='function') window.setView('device');
 })();
 </script>
+<script>
+/* VIEW-ZOOM：预览视图缩放（只影响显示，不改 contentScalePct 的整页内容缩放，也不重算 G-code） */
+(function(){
+  var box = document.getElementById('viewbox');
+  if(!box) return;
+  var z = 1, MIN = 0.25, MAX = 6;
+  var pctEl = document.getElementById('vzoomPct');
+  function stage(){ return box.querySelector('.paper-stage'); }
+  function sync(){ if(pctEl) pctEl.textContent = Math.round(z*100) + '%'; }
+  function apply(nz, ax, ay){
+    nz = Math.min(MAX, Math.max(MIN, nz));
+    var st = stage();
+    if(!st || Math.abs(nz - z) < 0.002){ return; }
+    var r = nz / z;
+    var cx = (ax == null) ? box.clientWidth / 2 : ax;
+    var cy = (ay == null) ? box.clientHeight / 2 : ay;
+    var sx = box.scrollLeft + cx, sy = box.scrollTop + cy;
+    z = nz;
+    st.style.zoom = z;
+    box.classList.toggle('zoomed', z > 1.001);
+    requestAnimationFrame(function(){
+      box.scrollLeft = sx * r - cx;
+      box.scrollTop  = sy * r - cy;
+    });
+    sync();
+  }
+  function reset(){ z = 1; var st = stage(); if(st) st.style.zoom = 1; box.classList.remove('zoomed'); box.scrollLeft = 0; box.scrollTop = 0; sync(); }
+  box.addEventListener('wheel', function(ev){
+    if(!stage()) return;
+    if(ev.target && ev.target.tagName === 'IFRAME') return;
+    ev.preventDefault();
+    var rect = box.getBoundingClientRect();
+    var step = ev.deltaY < 0 ? 1.12 : 1/1.12;
+    if(ev.shiftKey) step = ev.deltaY < 0 ? 1.03 : 1/1.03;
+    apply(z * step, ev.clientX - rect.left, ev.clientY - rect.top);
+  }, {passive:false});
+  box.addEventListener('dblclick', function(ev){ if(ev.target && ev.target.closest('.paper-stage')) return; reset(); });
+  /* 切换页面/视图后（#viewbox 重新渲染）重新套用缩放 */
+  new MutationObserver(function(){
+    var st = stage(); if(!st) return;
+    if(Math.abs(parseFloat(st.style.zoom || '1') - z) > 0.002){ st.style.zoom = z; box.classList.toggle('zoomed', z > 1.001); }
+  }).observe(box, {childList:true});
+  window.__viewZoom = {get: function(){return z;}, set: apply, reset: reset};
+  sync();
+})();
+</script>
+
 </body>
 </html>
 """
