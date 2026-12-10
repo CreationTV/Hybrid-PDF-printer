@@ -3588,7 +3588,7 @@ _WEB_HTML = r"""<!DOCTYPE html>
   --font-sans:"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",system-ui,sans-serif;
   --font-mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
 
-  --fs-11:11px; --fs-12:12px; --fs-13:13px; --fs-15:15px; --fs-18:18px; --fs-22:22px;
+  --fs-11:12px; --fs-12:12px; --fs-13:13px; --fs-15:15px; --fs-18:18px; --fs-22:22px;
 
   --r-1:5px; --r-2:7px; --r-3:9px; --r-pill:999px;
   --ctl-h:30px;
@@ -3645,6 +3645,8 @@ _WEB_HTML = r"""<!DOCTYPE html>
 :root[data-theme="dark"] .dev-wait{background:rgba(240,178,90,.12);border-color:rgba(240,178,90,.34);color:#F5C877}
 :root[data-theme="dark"] .paper-stage,
 :root[data-theme="dark"] .live-canvas-box{background:#fff}
+:root[data-theme="dark"] .btn.danger{background:#C0392B;border-color:#C0392B;color:#fff}
+:root[data-theme="dark"] .btn.danger:hover{background:#D0453A;border-color:#D0453A}
 :root[data-theme="dark"] .btn.primary{background:#3D68E0;border-color:#3D68E0;color:#fff}
 :root[data-theme="dark"] .btn.primary:hover{background:#456FE4;border-color:#456FE4}
 
@@ -4089,7 +4091,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .jogpad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,44px);gap:6px;margin-top:8px}
 .jogpad .btn{height:44px;min-height:44px;padding:0;gap:1px;font-size:14px;font-weight:600;letter-spacing:.2px;
   font-variant-numeric:tabular-nums;border-radius:var(--r-2)}
-.jogpad .btn span{font-size:11px;font-weight:600;color:var(--color-muted);line-height:1}
+.jogpad .btn span{font-size:var(--fs-11);font-weight:600;color:var(--color-muted);line-height:1}
 .jogpad .btn:hover span{color:var(--color-primary)}
 .jogpad .btn:active{transform:translateY(1px)}
 .jogpad .jog[data-jog="x+"]{grid-area:1/1}
@@ -4125,14 +4127,14 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .progressbar{height:5px;border-radius:99px;background:var(--color-surface-3);overflow:hidden}
 .progressbar>div{height:100%;width:0;border-radius:99px;background:var(--color-primary);transition:width .2s var(--ease)}
 .progressmeta{display:flex;justify-content:space-between;gap:8px;font-size:var(--fs-11);color:var(--color-muted);margin-top:5px}
-.devcmdline{font-family:var(--font-mono);font-size:11px;background:#0F172A;color:#D6E4FF;padding:7px 9px;
+.devcmdline{font-family:var(--font-mono);font-size:var(--fs-11);background:#0F172A;color:#D6E4FF;padding:7px 9px;
   border-radius:var(--r-1);margin-top:8px;min-height:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .waitbanner{display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
   background:#FFF7E8;border:1px solid #F3D19A;border-radius:var(--r-2);padding:9px 11px;margin-top:10px}
 .waitbanner.on{display:flex}
 .waitbanner b{font-size:var(--fs-11);color:#8A4B00;line-height:1.55;font-weight:500}
 .devlog{height:210px;overflow:auto;background:#0F172A;border-radius:var(--r-2);padding:8px 10px;
-  font-family:var(--font-mono);font-size:11px;line-height:1.7;color:#C9D6EA}
+  font-family:var(--font-mono);font-size:var(--fs-11);line-height:1.7;color:#C9D6EA}
 .devlog .ln{white-space:pre-wrap;word-break:break-all}
 .devlog .tx{color:#7FC4FF}
 .devlog .rx{color:#9FE6B8}
@@ -4152,7 +4154,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   display:flex;justify-content:center;align-items:flex-start;padding:10px}
 .live-canvas-box canvas{display:block;border:1px solid var(--color-line-strong);border-radius:2px;
   box-shadow:var(--shadow-md);background:#fff;max-width:100%}
-.live-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:#9FB6D8;padding:0 4px}
+.live-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:var(--fs-11);color:#9FB6D8;padding:0 4px}
 .live-legend i{display:inline-block;width:16px;height:0;border-top:2px solid;vertical-align:middle;margin-right:5px}
 .live-msg{color:#C9D7F1;font-size:var(--fs-11);padding:9px;background:#101F35;border-radius:var(--r-1)}
 
@@ -4248,6 +4250,166 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   .app:has(#viewDevice:not([hidden])) .devgrid > .devcol{height:auto;min-height:0;overflow:visible}
   .app:has(#viewDevice:not([hidden])) .devbtns{grid-template-columns:1fr}
 }
+
+/* 矮窗（<790 高，如 1366x768）：设备页整页滚动，列不再被裁 */
+@media (max-height:790px){
+  .app:has(#viewDevice:not([hidden])){height:auto;min-height:calc(100vh - 26px);overflow:visible}
+  .app:has(#viewDevice:not([hidden])) .view-device{overflow:visible}
+  .app:has(#viewDevice:not([hidden])) #devicePanel{flex:none;min-height:0}
+  .app:has(#viewDevice:not([hidden])) #devicePanel > .devgrid{flex:none;height:auto;overflow:visible;grid-template-rows:auto}
+  .app:has(#viewDevice:not([hidden])) .devgrid > .devcol{height:auto;min-height:0;overflow:visible}
+}
+
+/* ===== 第 3 轮：设备页整合实时进度 + 机器设置弹层 + 悬浮控制条 + 点动十字 ===== */
+
+/* 设备页三列：串口+点动 | 发送+日志 | 实时调速 */
+.devgrid{grid-template-columns:minmax(0,304px) minmax(0,1fr) minmax(0,318px);grid-template-rows:minmax(0,1fr)}
+.devgrid .devbtns{margin-top:8px}
+
+/* 点动十字：3×3 中间留空，Z 轴独占右侧一列 */
+.jogpad{grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,.86fr);grid-template-rows:repeat(3,40px);gap:6px}
+.jogpad .btn{height:40px;min-height:40px;font-size:13px}
+.jogpad .jog[data-jog="y-"]{grid-area:1/2}
+.jogpad .jog[data-jog="x-"]{grid-area:2/1}
+.jogpad .jog[data-jog="x+"]{grid-area:2/3}
+.jogpad .jog[data-jog="y+"]{grid-area:3/2}
+.jog-center{font-size:var(--fs-12);grid-area:2/2;display:grid;place-items:center;border:1px dashed var(--color-line-strong);border-radius:var(--r-1);color:var(--color-faint);letter-spacing:.1em;user-select:none}
+.jog-z{grid-column:4;grid-row:1/span 3;display:flex;flex-direction:column;justify-content:center;gap:6px;padding-left:6px;border-left:1px solid var(--color-line)}
+.jog-z .btn{flex:0 0 40px}
+
+/* 机器设置弹出层 */
+.tb-item{position:relative;display:flex}
+.popover{position:absolute;top:calc(100% + 8px);right:0;width:min(468px,calc(100vw - 32px));max-height:calc(100vh - 132px);overflow:auto;
+  background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--r-3);box-shadow:var(--shadow-lg);padding:12px;z-index:50}
+.pop-head{display:flex;align-items:center;gap:8px;padding-bottom:9px;margin-bottom:10px;border-bottom:1px solid var(--color-line)}
+.pop-head b{font-size:var(--fs-13);font-weight:700}
+.pop-sub{font-size:var(--fs-11);color:var(--color-muted)}
+.pop-head .btn{margin-left:auto}
+.pop-body .machsettings{margin:0}
+.pop-body .machsettings .grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+
+/* 底部实时写字进度条 */
+.live-strip{flex:0 0 auto;margin:0 14px 14px;border:1px solid var(--color-line);border-radius:var(--r-3);
+  background:var(--color-surface);display:flex;flex-direction:column;overflow:hidden}
+.live-strip-head{display:flex;align-items:center;gap:8px;height:42px;flex:0 0 42px;padding:0 12px}
+.live-strip-head b{font-size:var(--fs-12);font-weight:700}
+.live-strip-msg{font-size:var(--fs-11);color:var(--color-muted)}
+.live-strip-hint{margin-left:auto;font-size:var(--fs-11);color:var(--color-faint)}
+.live-strip-head .live-dot{width:8px;height:8px;border-radius:50%;background:var(--color-line-strong);flex:0 0 auto}
+.live-strip.open .live-dot{background:var(--color-danger);box-shadow:0 0 0 3px rgba(199,58,42,.14)}
+.live-strip-body{flex:0 0 270px;min-height:0;display:flex;padding:0 10px 10px}
+.live-strip .live-wrap{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 264px;grid-template-rows:auto minmax(0,1fr) auto;gap:8px;padding:10px;border-radius:var(--r-2)}
+.live-strip .live-hud{grid-column:1/-1}
+.live-strip .live-canvas-box{grid-column:1;grid-row:2/4;min-height:0}
+.live-strip .live-legend{grid-column:2;grid-row:2;flex-direction:column;align-items:flex-start;gap:5px;align-content:flex-start}
+.live-strip .live-msg{grid-column:2;grid-row:3}
+
+/* 悬浮控制条 */
+.float-pad{position:fixed;right:24px;bottom:48px;z-index:60;width:198px;background:var(--color-surface);
+  border:1px solid var(--color-line);border-radius:var(--r-3);box-shadow:var(--shadow-lg);user-select:none;touch-action:none}
+.float-pad.dragging{box-shadow:var(--shadow-lg),0 0 0 3px var(--color-primary-soft);cursor:grabbing}
+.fp-head{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-bottom:1px solid var(--color-line);
+  color:var(--color-muted);font-size:var(--fs-11);font-weight:600;letter-spacing:.04em;cursor:grab}
+.fp-head svg{width:13px;height:13px;flex:0 0 auto;color:var(--color-faint)}
+.float-pad.dragging .fp-head{cursor:grabbing}
+.fp-row{display:grid;grid-template-columns:1.16fr 1fr 1fr;gap:6px;padding:8px}
+.fp-row .btn{height:32px;padding:0 6px;font-size:var(--fs-12)}
+.fp-row .btn:disabled{opacity:.45}
+
+:root[data-theme="dark"] .float-pad{background:var(--color-surface);border-color:var(--color-line-strong)}
+:root[data-theme="dark"] .popover{background:var(--color-surface);border-color:var(--color-line-strong)}
+:root[data-theme="dark"] .live-strip{background:var(--color-surface)}
+:root[data-theme="dark"] .jog-center{border-color:#33415A;color:#7F8FA8}
+
+
+.live-strip-body[hidden]{display:none}
+/* 设备三列紧凑化：点动命令两列排、卡片内边距收紧 */
+#devicePanel .devbtns{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#devicePanel .devbtns .btn{height:auto;min-height:28px;padding-top:5px;padding-bottom:5px;line-height:1.3}
+#devicePanel .devcol{padding:12px}
+#devicePanel .devcol h3{margin:2px 0 8px}
+#devicePanel .devcol .hint{margin-top:6px}
+
+/* 设备页折叠区（笔与原点命令） */
+#devicePanel .dev-more{border:1px solid var(--color-line);border-radius:var(--r-2);background:var(--color-surface-2);margin-top:8px}
+#devicePanel .dev-more summary{cursor:pointer;list-style:none;padding:7px 10px;font-size:var(--fs-12);font-weight:700;color:var(--color-muted)}
+#devicePanel .dev-more summary::-webkit-details-marker{display:none}
+#devicePanel .dev-more summary::before{content:"▸";display:inline-block;margin-right:6px;transition:transform var(--dur) var(--ease)}
+#devicePanel .dev-more[open] summary::before{transform:rotate(90deg)}
+#devicePanel .dev-more[open] summary{border-bottom:1px solid var(--color-line)}
+#devicePanel .dev-more .devbtns{padding:8px;margin-top:0}
+
+/* 设备页高度链：面板不撑高，三列各自内部滚动，实时条固定在下 */
+#viewDevice{min-height:0}
+#devicePanel{flex:1 1 auto;min-height:0;overflow:hidden}
+#devicePanel > .devgrid{flex:1 1 0;height:auto;min-height:0;overflow:hidden}
+#devicePanel .devgrid > .devcol{min-height:0;overflow:auto}
+#devicePanel .live-strip{flex:0 0 auto}
+
+/* 实时进度条内画布按高度自适应（避免内层滚动条） */
+.live-strip-body{flex:0 0 300px}
+.live-strip .live-canvas-box{overflow:hidden;align-items:center}
+.live-strip .live-canvas-box canvas{max-height:100%;max-width:100%;width:auto;height:auto}
+
+@media (max-width:1120px){
+  .devgrid{grid-template-columns:1fr}
+  .live-strip-body{flex:0 0 auto;height:300px}
+  .live-strip .live-wrap{grid-template-columns:1fr;grid-template-rows:auto minmax(180px,1fr) auto auto}
+  .live-strip .live-canvas-box{grid-column:1;grid-row:2}
+  .live-strip .live-legend{grid-column:1;grid-row:3;flex-direction:row;flex-wrap:wrap;column-gap:12px}
+  .live-strip .live-msg{grid-column:1;grid-row:4}
+}
+
+/* ===== 第 4 轮：设备页三栏（串口点动 | 发送与命令 | 常驻实时进度）+ 调速弹层 ===== */
+.devgrid{grid-template-columns:minmax(0,330px) minmax(0,1fr) minmax(0,352px)}
+#devicePanel .devbtns{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#devicePanel .devcol > h3 .live-strip-hint{margin-left:auto;font-weight:400;font-size:var(--fs-11);color:var(--color-muted)}
+.pop-body .speedgrid{grid-template-columns:1fr 1fr}
+.pop-body .presetbar{flex-wrap:wrap;gap:6px}
+.pop-body .speed-actions{flex-wrap:wrap;gap:6px}
+.pop-body .speed-live{margin-top:8px}
+.pop-body .speed-live + .hint{margin-top:6px}
+.live-col{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.live-col > h3{flex:0 0 auto;display:flex;align-items:center;gap:6px}
+.live-col .live-strip-msg{flex:0 0 auto;font-size:var(--fs-12);color:var(--color-muted);margin:2px 0 8px}
+.live-col #liveBox{flex:1 1 auto;min-height:0;display:block;overflow:hidden}
+.live-col .live-wrap{height:100%;display:flex;flex-direction:column;min-height:0}
+.live-col .live-canvas-box{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center}
+.live-col .live-canvas-box canvas{max-height:100%;max-width:100%;width:auto;height:auto}
+/* 设备页第一列高度微调：串口 + 点动对零必须一屏全展示 */
+#devicePanel > .devcol:first-child h3{margin:12px 0 8px}
+#devicePanel > .devcol:first-child .grid2{gap:6px 8px}
+#devicePanel > .devcol:first-child .row{gap:6px}
+#devicePanel .jogpad{grid-template-rows:repeat(2,34px);gap:5px}
+#devicePanel .jogpad .btn{height:34px;font-size:var(--fs-14)}
+
+/* ===== 第 4 轮：预览窗格回归 A4 比例（右侧信息栏 + 中间纸面） ===== */
+.paper-stage{max-width:100%;max-height:100%}
+@media (min-width:1200px){
+  #content[style*="display: block"],#content[style*="display:block"]{display:grid!important;grid-template-columns:minmax(0,1fr) 300px;column-gap:14px;align-items:start;padding:0 14px 10px}
+  #viewbox{grid-column:1;grid-row:1/span 8;height:100%;min-height:0;padding:8px 0 0;overflow:hidden}
+  #pagebar,#viewTabs,#scaleBar,#elemPanel,#statgrid,#pageActions{grid-column:2;width:auto;margin:0;padding-left:0;padding-right:0}
+  #pagebar{padding-top:6px;border-bottom:1px solid var(--color-line)}
+  #viewTabs,#scaleBar{margin-top:4px}
+  #elemPanel{max-height:190px;overflow:auto}
+  #statgrid{height:auto;flex:0 0 auto;flex-wrap:wrap;gap:2px 10px;align-content:flex-start;padding:6px 0}
+  #pageActions{height:auto;flex:0 0 auto;flex-wrap:wrap;gap:6px;padding:6px 0}
+}
+@media(max-width:1080px){
+  .workspace{grid-template-columns:1fr;overflow:visible}
+  .app{height:auto;min-height:calc(100vh - 26px);overflow:visible}
+  .form{display:flex;max-height:44vh;border-right:0;border-bottom:1px solid var(--color-line)}
+  .results{min-height:460px}
+}
+@media (min-width:1200px){
+  #statgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 10px;align-items:center}
+  #statgrid .stat{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #pageActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+}
+@media (min-width:1200px){
+  #statgrid .stat{min-width:0;padding:2px 8px;display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+  #statgrid .stat .v{overflow:hidden;text-overflow:ellipsis}
+}
 </style>
 </head>
 <body>
@@ -4284,6 +4446,93 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   <div class="tb-right">
     <span class="pill" id="tbStatus"><span class="dot"></span>设备未连接</span>
     <button class="btn ghost" id="tbConnect" type="button">连接设备</button>
+    <div class="tb-item" id="tbMachineWrap">
+      <button class="btn ghost" id="btnMachine" type="button" aria-haspopup="dialog" aria-expanded="false" title="展开机器设置（轴向映射与默认参数）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h6"/><path d="M14 17h6"/><circle cx="12" cy="17" r="2"/></svg>
+        机器设置
+      </button>
+      <div class="popover" id="machinePop" role="dialog" aria-label="机器设置" hidden>
+        <div class="pop-head"><b>机器设置</b><span class="pop-sub">轴向映射与默认参数</span>
+          <button class="btn ghost icon" id="machinePopClose" type="button" aria-label="收起机器设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="pop-body">
+          <div class="machsettings">
+
+          <div class="grid3">
+            <label class="chk"><input type="checkbox" id="flipX"> 翻转 X 轴</label>
+            <label class="chk"><input type="checkbox" id="flipY"> 翻转 Y 轴</label>
+            <label class="chk"><input type="checkbox" id="swapXY"> 交换 X/Y</label>
+          </div>
+          <div class="grid2" style="margin-top:9px">
+            <div>
+              <label class="f" for="pageOrigin">原点位置（四角）</label>
+              <select id="pageOrigin">
+                <option value="top_left" selected>左上角 (top_left)</option>
+                <option value="top_right">右上角 (top_right)</option>
+                <option value="bottom_left">左下角 (bottom_left)</option>
+                <option value="bottom_right">右下角 (bottom_right)</option>
+              </select>
+            </div>
+            <div>
+              <label class="f" for="originReference">原点参照基准</label>
+              <select id="originReference">
+                <option value="page" selected>页面边界四角 (page)</option>
+                <option value="ink_bounds">字边界四角 (ink_bounds)</option>
+              </select>
+            </div>
+          </div>
+          <div class="hint">「页面边界」以整张纸四角为 (0,0)；「字边界」以文字紧致外接框四角为 (0,0)（例如对笔尖放在写字区左上角时选「左上角 + 字边界」）。</div>
+          <div class="hint" id="axisHint">当前轴向：ORIGIN=TOP_LEFT | FLIP: X=OFF Y=OFF | SWAP=OFF</div>
+          <div class="hint">勾选/取消后<b>立即实时生效</b>（不断串口、无需先保存）：马上点上面的 X+ / Y+ 即可验证方向。</div>
+          <button class="btn ghost big" id="saveProfile" type="button" style="margin-top:9px">💾 保存为默认机器参数</button>
+          <div class="hint" id="profileHint">保存 Z 轴、速度与轴向翻转，写回 config/machine_profile.yaml，重启后依然生效。</div>
+          <div class="hint" id="axesLiveHint">轴向实时同步：等待操作…</div>
+        
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tb-item" id="tbSpeedWrap">
+      <button class="btn ghost" id="btnSpeed" type="button" aria-haspopup="dialog" aria-expanded="false" title="展开实时调速">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17a8 8 0 0 1 16 0"/><path d="M12 17 16 10"/><circle cx="12" cy="17" r="1.6"/></svg>
+        实时调速
+      </button>
+      <div class="popover" id="speedPop" role="dialog" aria-label="实时调速" hidden>
+        <div class="pop-head"><b>实时调速</b><span class="pop-sub">运行中可调，不设上下限</span>
+          <button class="btn ghost icon" id="speedPopClose" type="button" aria-label="收起实时调速">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <div class="pop-body">
+        <div class="hint">所有速度字段都<b>不设任何上下限</b>，也不强制 rapid_rate ≥ feed_rate；
+          仅要求是有限正数。点击【立即应用速度】后，下一行 G-code 立刻使用新 F 值（运行中同样生效）。</div>
+        <div class="speedgrid">
+          <div><label class="f">绘制速度 feed_rate</label><input type="number" id="spFeed" value="3000" step="100" placeholder="任意正数"></div>
+          <div><label class="f">空跑速度 rapid_rate</label><input type="number" id="spRapid" value="6000" step="100" placeholder="任意正数"></div>
+          <div><label class="f">Z 轴速度 z_speed</label><input type="number" id="spZ" value="5000" step="100" placeholder="任意正数"></div>
+          <div><label class="f">点动速度 jog_speed</label><input type="number" id="spJog" value="6000" step="100" placeholder="任意正数"></div>
+          <div><label class="f">实时倍率 speed_scale</label><input type="number" id="spScale" value="1.0" step="0.1" placeholder="任意正数"></div>
+        </div>
+        <div class="presetbar" id="liveSpeedPresets">
+          <span class="presetlabel">一键速度预设：</span>
+          <button class="btn ghost" data-speed-preset="fine" type="button">精细慢速 (1500/3000)</button>
+          <button class="btn ghost" data-speed-preset="standard" type="button">标准快速 (3000/6000)</button>
+          <button class="btn ghost" data-speed-preset="turbo" type="button">极速 (6000/12000)</button>
+        </div>
+        <div class="speed-actions">
+          <button class="btn primary" id="devSpeedApply" type="button">立即应用速度（运行中可调）</button>
+          <button class="btn ghost" id="devSpeedReset" type="button">重置倍率 1.0x</button>
+          <button class="btn ghost" data-feed-override="dec10" type="button">−10%</button>
+          <button class="btn ghost" data-feed-override="reset" type="button">100%</button>
+          <button class="btn ghost" data-feed-override="inc10" type="button">+10%</button>
+        </div>
+        <div class="speed-live" id="devSpeedLive">实时速度：等待连接…</div>
+        <div class="hint" id="traceInkHint">当前页文字边界：生成预览后显示（巡边严格按 ink_bounds 走文字紧致外接框）</div>
+        </div>
+      </div>
+    </div>
     <button class="btn ghost icon" id="themeToggle" type="button" aria-label="切换暗夜/白天模式" aria-pressed="false" title="切换到暗夜模式">
       <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454z"/></svg>
       <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.93 4.93l1.41 1.41"/><path d="M17.66 17.66l1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M6.34 17.66l-1.41 1.41"/><path d="M19.07 4.93l-1.41 1.41"/></svg>
@@ -4512,7 +4761,6 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
         <button class="viewtab" data-view="overlay">原 PDF 叠合图</button>
         <button class="viewtab" data-view="toolpath">刀路诊断图</button>
         <button class="viewtab" data-view="html">交互式书写回放</button>
-        <button class="viewtab live-tab" data-view="live">🔴 实时写字进度</button>
       </div>
       <div class="scalebar" id="scaleBar">
         <span class="sclabel">📐 整页等比例缩放 (%)</span>
@@ -4575,7 +4823,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
     <div class="devgrid">
       <div class="devcol">
         <h3>串口连接</h3>
-        <label class="f">串口（USB / CH340 自动置顶，mock:grbl 为无硬件仿真）</label>
+        <label class="f" title="USB / CH340 自动置顶；mock:grbl 为无硬件仿真">串口设备</label>
         <div class="row">
           <select id="devPort"></select>
           <button class="btn ghost" id="devRefresh" type="button" title="刷新串口列表">⟳ 刷新</button>
@@ -4589,11 +4837,10 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
           </div>
         </div>
         <div class="row">
-          <button class="btn primary" id="devConnect" type="button">连接</button>
+          <button class="btn primary" id="devConnect" type="button" title="真实机器连接前请先关闭奎享雕刻 / Candle 等占用串口的软件；首次调试建议先用 mock:grbl 演练">连接</button>
           <button class="btn ghost" id="devDisconnect" type="button" disabled>断开</button>
         </div>
         <div class="hint" id="devPortHint">正在读取串口…</div>
-        <div class="hint">真实机器连接前请先关闭奎享雕刻 / Candle 等占用串口的软件；首次调试建议先用 mock:grbl 演练。</div>
 
         <h3>点动对零</h3>
         <div class="grid2">
@@ -4604,60 +4851,18 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
             <select id="devStepZ"><option>0.2</option><option selected>0.5</option><option>1</option><option>2</option></select>
           </div>
         </div>
-        <div class="jogpad" role="group" aria-label="手动点动：每列一根轴，上排正方向、下排负方向">
+        <div class="jogpad" role="group" aria-label="手动点动：XY 十字排列，Z 轴在右侧上下" title="X− 左 / X+ 右 / Y− 上 / Y+ 下；Z 在右侧（Z+ 抬笔、Z− 落笔）">
+          <button class="btn ghost jog" data-jog="y-" type="button" aria-label="Y 轴负方向点动">Y<span>−</span></button>
+          <button class="btn ghost jog" data-jog="x-" type="button" aria-label="X 轴负方向点动">X<span>−</span></button>
+          <span class="jog-center" aria-hidden="true">XY</span>
           <button class="btn ghost jog" data-jog="x+" type="button" aria-label="X 轴正方向点动">X<span>+</span></button>
           <button class="btn ghost jog" data-jog="y+" type="button" aria-label="Y 轴正方向点动">Y<span>+</span></button>
-          <button class="btn ghost jog" data-jog="z+" type="button" aria-label="Z 轴正方向点动">Z<span>+</span></button>
-          <button class="btn ghost jog" data-jog="x-" type="button" aria-label="X 轴负方向点动">X<span>−</span></button>
-          <button class="btn ghost jog" data-jog="y-" type="button" aria-label="Y 轴负方向点动">Y<span>−</span></button>
-          <button class="btn ghost jog" data-jog="z-" type="button" aria-label="Z 轴负方向点动">Z<span>−</span></button>
-        </div>
-        <div class="hint jog-hint">X 左右 · Y 前后 · Z 抬落笔；上排正方向 (+)、下排负方向 (−)，步长取上方设置。</div>
-
-      </div>
-
-      <div class="devcol">
-        <h3 id="machineSettings">机器设置（轴向映射与默认参数）</h3>
-        <div class="machsettings">
-          <div class="grid3">
-            <label class="chk"><input type="checkbox" id="flipX"> 翻转 X 轴</label>
-            <label class="chk"><input type="checkbox" id="flipY"> 翻转 Y 轴</label>
-            <label class="chk"><input type="checkbox" id="swapXY"> 交换 X/Y</label>
+          <div class="jog-z">
+            <button class="btn ghost jog" data-jog="z+" type="button" aria-label="Z 轴正方向点动（抬笔）">Z<span>+</span></button>
+            <button class="btn ghost jog" data-jog="z-" type="button" aria-label="Z 轴负方向点动（落笔）">Z<span>−</span></button>
           </div>
-          <div class="grid2" style="margin-top:9px">
-            <div>
-              <label class="f" for="pageOrigin">原点位置（四角）</label>
-              <select id="pageOrigin">
-                <option value="top_left" selected>左上角 (top_left)</option>
-                <option value="top_right">右上角 (top_right)</option>
-                <option value="bottom_left">左下角 (bottom_left)</option>
-                <option value="bottom_right">右下角 (bottom_right)</option>
-              </select>
-            </div>
-            <div>
-              <label class="f" for="originReference">原点参照基准</label>
-              <select id="originReference">
-                <option value="page" selected>页面边界四角 (page)</option>
-                <option value="ink_bounds">字边界四角 (ink_bounds)</option>
-              </select>
-            </div>
-          </div>
-          <div class="hint">「页面边界」以整张纸四角为 (0,0)；「字边界」以文字紧致外接框四角为 (0,0)（例如对笔尖放在写字区左上角时选「左上角 + 字边界」）。</div>
-          <div class="hint" id="axisHint">当前轴向：ORIGIN=TOP_LEFT | FLIP: X=OFF Y=OFF | SWAP=OFF</div>
-          <div class="hint">勾选/取消后<b>立即实时生效</b>（不断串口、无需先保存）：马上点上面的 X+ / Y+ 即可验证方向。</div>
-          <button class="btn ghost big" id="saveProfile" type="button" style="margin-top:9px">💾 保存为默认机器参数</button>
-          <div class="hint" id="profileHint">保存 Z 轴、速度与轴向翻转，写回 config/machine_profile.yaml，重启后依然生效。</div>
-          <div class="hint" id="axesLiveHint">轴向实时同步：等待操作…</div>
         </div>
-        <div class="devbtns">
-          <button class="btn ghost" data-devcmd="pen_up" type="button">测试抬笔</button>
-          <button class="btn ghost" data-devcmd="pen_down" type="button">测试落笔</button>
-          <button class="btn ghost" data-devcmd="zero" type="button">设为原点 G92 (XYZ)</button>
-          <button class="btn ghost" data-devcmd="zero_z" type="button">仅设 Z0 (G92 Z0)</button>
-          <button class="btn ghost" data-devcmd="home" type="button">抬笔回原点</button>
-          <button class="btn ghost" data-devcmd="unlock" type="button">解锁 $X</button>
-          <button class="btn ghost" data-devcmd="trace" type="button">抬笔走框巡边</button>
-        </div>
+
       </div>
 
       <div class="devcol">
@@ -4668,7 +4873,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
         <button class="btn primary" id="devSendPage" type="button" disabled>发送当前预览页</button>
         <button class="btn ghost" id="devSendAll" type="button" style="margin-top:8px" disabled>批量发送全部页（换纸暂停）</button>
         <button class="btn ghost" id="devSendCal" type="button" style="margin-top:8px" disabled>发送 Z 轴校准卡（60×60）</button>
-        <button class="btn ghost" id="devOpenLive" type="button" style="margin-top:8px">🔴 打开实时写字进度</button>
+        <button class="btn ghost" id="devOpenLive" type="button" style="margin-top:8px">查看实时写字进度</button>
         <div class="waitbanner" id="devWaitBanner">
           <b id="devWaitText">第 1 页已写完并回零，请换好纸后点击【继续写下一页】</b>
           <button class="btn primary" id="devNextPage" type="button">继续写下一页</button>
@@ -4696,37 +4901,24 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
         </div>
         <div class="hint" id="devCmdReply">未连接时不可发送。</div>
         <div class="devmeta" id="devMeta"></div>
+        <h3>笔与原点命令</h3>
+        <div class="devbtns">
+          <button class="btn ghost" data-devcmd="pen_up" type="button">测试抬笔</button>
+          <button class="btn ghost" data-devcmd="pen_down" type="button">测试落笔</button>
+          <button class="btn ghost" data-devcmd="zero" type="button">设为原点 G92 (XYZ)</button>
+          <button class="btn ghost" data-devcmd="zero_z" type="button">仅设 Z0 (G92 Z0)</button>
+          <button class="btn ghost" data-devcmd="home" type="button">抬笔回原点</button>
+          <button class="btn ghost" data-devcmd="unlock" type="button">解锁 $X</button>
+          <button class="btn ghost" data-devcmd="trace" type="button">抬笔走框巡边</button>
+        </div>
       </div>
 
-      <div class="devcol">
-        <h3>实时调速（无限制）</h3>
-        <div class="hint">所有速度字段都<b>不设任何上下限</b>，也不强制 rapid_rate ≥ feed_rate；
-          仅要求是有限正数。点击【立即应用速度】后，下一行 G-code 立刻使用新 F 值（运行中同样生效）。</div>
-        <div class="speedgrid">
-          <div><label class="f">绘制速度 feed_rate</label><input type="number" id="spFeed" value="3000" step="100" placeholder="任意正数"></div>
-          <div><label class="f">空跑速度 rapid_rate</label><input type="number" id="spRapid" value="6000" step="100" placeholder="任意正数"></div>
-          <div><label class="f">Z 轴速度 z_speed</label><input type="number" id="spZ" value="5000" step="100" placeholder="任意正数"></div>
-          <div><label class="f">点动速度 jog_speed</label><input type="number" id="spJog" value="6000" step="100" placeholder="任意正数"></div>
-          <div><label class="f">实时倍率 speed_scale</label><input type="number" id="spScale" value="1.0" step="0.1" placeholder="任意正数"></div>
+        <div class="devcol live-col" id="liveStrip" aria-label="实时写字进度">
+          <h3><span class="live-dot" id="liveStripDot"></span>实时写字进度<span class="live-strip-hint">每 1.2 s 刷新</span></h3>
+          <div class="live-strip-msg" id="liveStripMsg">未开始 · 发送后自动回放</div>
+          <div class="live-strip-body" id="liveBox"></div>
         </div>
-        <div class="presetbar" id="liveSpeedPresets">
-          <span class="presetlabel">一键速度预设：</span>
-          <button class="btn ghost" data-speed-preset="fine" type="button">精细慢速 (1500/3000)</button>
-          <button class="btn ghost" data-speed-preset="standard" type="button">标准快速 (3000/6000)</button>
-          <button class="btn ghost" data-speed-preset="turbo" type="button">极速 (6000/12000)</button>
-        </div>
-        <div class="speed-actions">
-          <button class="btn primary" id="devSpeedApply" type="button">立即应用速度（运行中可调）</button>
-          <button class="btn ghost" id="devSpeedReset" type="button">重置倍率 1.0x</button>
-          <button class="btn ghost" data-feed-override="dec10" type="button">−10%</button>
-          <button class="btn ghost" data-feed-override="reset" type="button">100%</button>
-          <button class="btn ghost" data-feed-override="inc10" type="button">+10%</button>
-        </div>
-        <div class="speed-live" id="devSpeedLive">实时速度：等待连接…</div>
-        <div class="hint" id="traceInkHint">当前页文字边界：生成预览后显示（巡边严格按 ink_bounds 走文字紧致外接框）</div>
       </div>
-      </div>
-    </div>
   </section>
 </aside>
 <footer class="statusbar">
@@ -4735,6 +4927,20 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   <span class="sb-item">预览由 .gcode 反解析</span>
   <span class="sb-right"><span class="sb-item">零 CDN · 离线可用</span><span class="sb-item">v1.0</span></span>
 </footer>
+</div>
+
+<div class="float-pad" id="floatPad" role="group" aria-label="急停、暂停与继续">
+  <div class="fp-head" id="fpHead" title="按住可拖到任意位置">
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg>
+    <span>书写控制</span>
+  </div>
+  <div class="fp-row">
+    <button class="btn danger" id="fpEstop" type="button" title="Soft Reset、解锁并抬笔">急停</button>
+    <button class="btn ghost" id="fpPause" type="button" disabled>暂停</button>
+    <button class="btn ghost" id="fpResume" type="button" disabled>继续</button>
+  </div>
+</div>
+<script>window.__errs=[];window.addEventListener("error",function(e){__errs.push(String(e.message)+" @"+e.lineno+":"+e.colno)});</script>
 <script>
 (function(){
   "use strict";
@@ -4745,7 +4951,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   let CONVERT_BUSY = false, CONVERT_TASK_ID = "";
   let MODE = "pdf";
   let OVERLAYS = [], ACTIVE_OVERLAY = 0, MACHINE_PROFILE = null;
-  let LIVE_JOB_ID = "", LIVE_PAGE = null, LIVE_TRACE = null, LIVE_TIMER = 0;
+  let LIVE_JOB_ID = "", LIVE_PAGE = null, LIVE_TRACE = null, LIVE_TIMER = 0, LIVE_ON = false;
   let LIVE_FETCHING = false, LIVE_IMAGE = null, LIVE_IMAGE_URL = "";
   const SPEED_PRESETS = {
     fine:     {feed: 1500, rapid: 3000},
@@ -4954,7 +5160,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
       const found = selected.findIndex(function(p){ return p.page === activePage; });
       pageIndex = found >= 0 ? found : 0;
       LIVE_TRACE = null;
-      if (viewName === 'live') renderLiveView();
+      if (LIVE_ON) renderLiveView();
       else renderPage();
       const text = "刀路已按新轴向即时重映射：" + (data.axis_status || axisStatus()) +
         " · G-code 与预览图已刷新";
@@ -5220,7 +5426,14 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   $('swapXY').addEventListener('change', syncAxes);
   $('pageOrigin').addEventListener('change', syncAxes);
   if ($('originReference')) $('originReference').addEventListener('change', syncAxes);
-  $('axisHintLeft').addEventListener('click', function(){
+  $('axisHintLeft').addEventListener('click', function(ev){
+    // 机器设置已收进上边栏的弹出层：优先就地展开，找不到再退回滚动定位。
+    if (typeof window.setMachinePopover === 'function') {
+      window.setMachinePopover(true);
+      // 阻止冒泡到 document，否则弹层会被「点外面关闭」逻辑立刻收起。
+      ev.stopPropagation();
+      return;
+    }
     const target = $('machineSettings') || $('devicePanel');
     if (target && target.scrollIntoView) {
       target.scrollIntoView({behavior: 'smooth', block: 'center'});
@@ -5677,7 +5890,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
     if (!stage) return;
     const page = currentPaper();
     const availableWidth = Math.max(180, (box.clientWidth || 820) - 32);
-    const availableHeight = Math.max(260, Math.min(window.innerHeight * 0.76, 920));
+    const availableHeight = Math.max(200, (box.clientHeight || 520) - 24);
     const factor = Math.min(availableWidth / page.width_mm, availableHeight / page.height_mm);
     stage.style.width = Math.max(1, Math.round(page.width_mm * factor)) + "px";
     stage.style.height = Math.max(1, Math.round(page.height_mm * factor)) + "px";
@@ -7053,21 +7266,23 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
     return query;
   }
 
+  function setLiveOpen(open){
+    // 实时进度常驻设备页第三列，不再折叠；open=true 时把它滚进视野。
+    const strip = $('liveStrip');
+    if (open && strip && strip.scrollIntoView) {
+      strip.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+    }
+    if (!open) { LIVE_ON = false; stopLivePolling(); }
+  }
+
   function openLiveView(jobId, page){
     LIVE_JOB_ID = jobId || "";
     LIVE_PAGE = (page === undefined ? null : page);
     LIVE_TRACE = null;
-    viewName = "live";
-    if (!selected.length){
-      $('empty').style.display = 'none';
-      $('loading').style.display = 'none';
-      $('content').style.display = 'block';
-    }
-    renderView();
-    const target = $('results') || $('viewTabs');
-    if (target && target.scrollIntoView) {
-      target.scrollIntoView({behavior: 'smooth', block: 'start'});
-    }
+    LIVE_ON = true;
+    if (window.setView) window.setView("device");
+    setLiveOpen(true);
+    renderLiveView();
   }
 
   let LIVE_POLL_TIMER = 0;
@@ -7077,7 +7292,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 
   function scheduleLivePolling(){
     stopLivePolling();
-    if (viewName !== 'live') return;
+    if (!LIVE_ON) return;
     const running = !!(
       (DEV_STATE && DEV_STATE.status === "RUNNING") ||
       (LIVE_TRACE && LIVE_TRACE.status === "RUNNING")
@@ -7389,22 +7604,11 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   }
 
   function renderLiveView(){
-    const box = $('viewbox');
+    const box = $('liveBox');
     if (!box) return;
-    $('viewTabs').querySelectorAll('.viewtab').forEach(function(btn){
-      btn.classList.toggle('active', btn.dataset.view === 'live');
-    });
-    // You can open the live view even before the first PDF conversion
-    // (e.g. right after sending the 60x60 calibration card).
-    if (!selected.length){
-      $('empty').style.display = 'none';
-      $('loading').style.display = 'none';
-      $('content').style.display = 'block';
-      $('pageTabs').innerHTML = "";
-      $('pageBadges').innerHTML = "";
-      $('statgrid').innerHTML = "";
-      $('pageActions').innerHTML = "";
-    }
+    LIVE_ON = true;
+    const sm = $('liveStripMsg');
+    if (sm) sm.textContent = "正在读取轨迹…";
     box.innerHTML =
       "<div class='live-wrap'>" +
         "<div class='live-hud' id='liveHud'>" +
@@ -7422,11 +7626,11 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
       "</div>";
     updateLiveHud();
     drawLiveTrace();
+    requestAnimationFrame(drawLiveTrace);
     refreshLiveTrace().then(scheduleLivePolling);
   }
 
   function renderView(){
-    if (viewName === 'live'){ renderLiveView(); return; }
     stopLivePolling();
     const page = selected[pageIndex];
     if (!page) return;
@@ -8134,6 +8338,111 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   loadBackground();
   loadPorts();
   pollDevice();
+
+  // 机器设置弹出层（只做显示切换，所有输入仍在原位）
+  (function initMachinePopover(){
+    var wrap = $("tbMachineWrap"), btn = $("btnMachine"), pop = $("machinePop");
+    if (!wrap || !btn || !pop) return;
+    var close = $("machinePopClose");
+    function setOpen(open){
+      pop.hidden = !open;
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      wrap.classList.toggle("open", open);
+    }
+    window.setMachinePopover = setOpen;
+    btn.addEventListener("click", function(ev){
+      ev.stopPropagation();
+      setOpen(pop.hidden);
+    });
+    if (close) close.addEventListener("click", function(){ setOpen(false); btn.focus(); });
+    document.addEventListener("click", function(ev){
+      if (pop.hidden) return;
+      if (!wrap.contains(ev.target)) setOpen(false);
+    });
+    document.addEventListener("keydown", function(ev){
+      if (ev.key === "Escape" && !pop.hidden) setOpen(false);
+    });
+  })();
+
+
+  // 悬浮控制条：急停 / 暂停 / 继续，可拖到任意位置
+  (function initSpeedPopover(){
+    var wrap = $("tbSpeedWrap"), btn = $("btnSpeed"), pop = $("speedPop");
+    if (!wrap || !btn || !pop) return;
+    var close = $("speedPopClose");
+    function setOpen(open){
+      pop.hidden = !open;
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      wrap.classList.toggle("open", open);
+    }
+    btn.addEventListener("click", function(ev){ ev.stopPropagation(); setOpen(pop.hidden); });
+    if (close) close.addEventListener("click", function(){ setOpen(false); btn.focus(); });
+    document.addEventListener("click", function(ev){
+      if (pop.hidden) return;
+      if (!wrap.contains(ev.target)) setOpen(false);
+    });
+    document.addEventListener("keydown", function(ev){
+      if (ev.key === "Escape" && !pop.hidden) setOpen(false);
+    });
+  })();
+
+  (function initFloatPad(){
+    var pad = $("floatPad"), head = $("fpHead");
+    if (!pad || !head) return;
+    var POS_KEY = "hybrid-float-pad-pos";
+    function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+    function place(x, y){
+      var w = pad.offsetWidth || 196, h = pad.offsetHeight || 74;
+      x = clamp(x, 8, Math.max(8, window.innerWidth - w - 8));
+      y = clamp(y, 8, Math.max(8, window.innerHeight - h - 8));
+      pad.style.left = x + "px";
+      pad.style.top = y + "px";
+      pad.style.right = "auto";
+      pad.style.bottom = "auto";
+    }
+    try {
+      var saved = JSON.parse(localStorage.getItem(POS_KEY) || "null");
+      if (saved && typeof saved.x === "number") place(saved.x, saved.y);
+    } catch (e) {}
+    var drag = null;
+    head.addEventListener("pointerdown", function(ev){
+      if (ev.button !== 0) return;
+      var r = pad.getBoundingClientRect();
+      drag = {dx: ev.clientX - r.left, dy: ev.clientY - r.top};
+      pad.classList.add("dragging");
+      try { head.setPointerCapture(ev.pointerId); } catch (e) {}
+      ev.preventDefault();
+    });
+    head.addEventListener("pointermove", function(ev){
+      if (!drag) return;
+      place(ev.clientX - drag.dx, ev.clientY - drag.dy);
+    });
+    function endDrag(){
+      if (!drag) return;
+      drag = null;
+      pad.classList.remove("dragging");
+      var r = pad.getBoundingClientRect();
+      try { localStorage.setItem(POS_KEY, JSON.stringify({x: Math.round(r.left), y: Math.round(r.top)})); } catch (e) {}
+    }
+    head.addEventListener("pointerup", endDrag);
+    head.addEventListener("pointercancel", endDrag);
+    window.addEventListener("resize", function(){
+      if (!pad.style.left) return;
+      var r = pad.getBoundingClientRect();
+      place(r.left, r.top);
+    });
+    [["fpEstop", "devEstop"], ["fpPause", "devPause"], ["fpResume", "devResume"]].forEach(function(pair){
+      var dst = $(pair[0]), src2 = $(pair[1]);
+      if (!dst || !src2) return;
+      var sync = function(){
+        if (pair[0] !== "fpEstop") dst.disabled = src2.disabled;
+        if (src2.title) dst.title = src2.title;
+      };
+      sync();
+      if (window.MutationObserver) new MutationObserver(sync).observe(src2, {attributes: true, attributeFilter: ["disabled"]});
+      dst.addEventListener("click", function(){ if (!src2.disabled) src2.click(); });
+    });
+  })();
 })();
 </script>
 <script>
@@ -8153,6 +8462,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
     });
   }
   window.setView = setView;
+
   // 主题：暗夜 / 白天（只影响样式，不改任何功能）
   var THEME_KEY = "hybrid-theme";
   function applyTheme(t) {
