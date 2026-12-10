@@ -4515,6 +4515,81 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   .side-rail #scaleBar{margin-top:0}
 }
 @media (max-width:1199px){ .side-rail{padding:6px 14px;display:flex;flex-direction:column;gap:8px} }
+
+/* ===== 第 9 轮：网页缩放/窄视口时参数栏不挤扁，改为框内折叠 + 滚轮浏览 ===== */
+.side-rail{overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.side-rail > *{flex:0 0 auto;min-width:0}
+.side-rail #elemPanel .etrow{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}
+.side-rail #elemPanel .etrow .btn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;padding-left:4px;padding-right:4px}
+.side-rail #elemBatchBar{grid-template-columns:repeat(auto-fit,minmax(62px,1fr))}
+.side-rail #elemBatchBar .btn{white-space:nowrap;min-width:0;padding-left:4px;padding-right:4px}
+.side-rail #elemPanel .etrow .chk{white-space:normal;line-height:1.25}
+@media (max-width:1199px){
+  #content[style*="display: block"],#content[style*="display:block"]{grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto!important}
+  .side-rail{max-height:min(46vh,420px);margin:0 14px 10px;padding:8px 10px;border:1px solid var(--color-line);border-radius:10px;background:var(--color-surface);flex:0 0 auto;display:flex;flex-direction:column;gap:8px}
+  .side-rail #elemPanel .etrow{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+}
+
+/* 第 9 轮修正：参数栏按钮保底宽度，批量缩放按钮不缩字 */
+.side-rail #elemPanel .etrow .btn{min-width:68px;min-height:26px}
+.side-rail #elemBatchBar{grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}
+.side-rail #elemBatchBar .btn{min-width:64px;min-height:24px}
+.side-rail #elemBatchBar #elemBatchScaleApply,.side-rail #elemBatchBar .chk{grid-column:1/-1}
+.side-rail #elemBatchBar #elemBatchScalePct{grid-column:span 2}
+
+/* 第 9 轮修正：边栏与纸面预览同高，铺满内容区 */
+@media (min-width:1200px){
+  #content[style*="display: block"],#content[style*="display:block"]{grid-template-rows:minmax(0,1fr)!important;align-items:stretch}
+  .side-rail{height:100%!important;align-self:stretch}
+}
+
+/* 第 9 轮修正：窄视口（≈160% 缩放）设备页不折行、不叠字 */
+#devicePanel .jogpad{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,34px)}
+#devicePanel .jog-z{min-width:0;display:flex;flex-direction:column;gap:5px}
+#devicePanel .jogpad .btn,#devicePanel .jog-z .btn{min-width:44px;min-height:34px;height:34px}
+#devicePanel .speed-col .hint,#devicePanel .speed-col .chk{position:static;margin:0}
+#devicePanel .speed-col .pop-body{display:flex;flex-direction:column;gap:6px;min-height:0}
+@media (max-width:900px){
+  #devicePanel .devsend{display:flex;flex-direction:column;gap:6px}
+  #devicePanel .devsend .btn{white-space:nowrap;text-align:left;min-height:26px}
+  #devicePanel #devProgressText{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #devicePanel .devcol .grid2 label.f{white-space:nowrap}
+}
+
+/* 第 9 轮修正 2：调速字段网格分行，窄屏长按钮不折行 */
+#speedPop .pop-body{display:flex;flex-direction:column;gap:8px;min-width:0}
+#speedPop .speedgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:min-content;gap:6px 8px;min-width:0}
+#speedPop .speedgrid > .presetbar,#speedPop .speedgrid > .speed-actions{grid-column:1/-1}
+#speedPop .presetbar{display:flex;flex-wrap:wrap;gap:4px}
+#speedPop .presetlabel{flex:0 0 100%}
+#speedPop .hint{grid-column:1/-1}
+@media (max-width:900px){
+  #devSendAll,#devSendCal,#devSpeedApply,#devSpeedReset,#devProgressText{white-space:nowrap}
+}
+
+/* 第 9 轮修正 3：窄屏调速按钮单行，长说明让位 */
+#devicePanel #devSpeedApply,#devicePanel #devSpeedReset,#devicePanel #devSendAll,#devicePanel #devSendCal,#devicePanel #devProgressText{white-space:nowrap}
+@media (max-width:1200px){
+  #devicePanel .speed-col #speedPop .pop-body > .hint{display:none}
+  #devicePanel .speed-col .speedgrid{grid-auto-rows:min-content}
+}
+
+/* 第 9 轮修正 4：调速面板在设备页为静态流式，绝不浮到别列上面 */
+#devicePanel #speedPop{position:static!important;left:auto!important;right:auto!important;top:auto!important;bottom:auto!important;width:auto!important;max-width:none!important;transform:none!important}
+#devicePanel .speed-col .speedgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+
+/* 第 9 轮修正 5：单列堆叠时各列按内容增高，不再溢出压住下一列 */
+@media (max-width:1080px){
+  #devicePanel .devgrid{grid-template-columns:1fr;height:auto!important;min-height:0}
+  #devicePanel .devcol{height:auto!important;max-height:none!important;overflow:visible!important}
+  #devicePanel .devcol > *{min-width:0}
+}
+
+/* 第 9 轮修正 6：实时速度状态行允许换行，避免超长单行 */
+#devicePanel #devSpeedLive{white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.35}
+
+/* 第 9 轮修正 7：窄屏状态行限宽，主动折成两行 */
+@media (max-width:1200px){ #devicePanel #devSpeedLive{max-width:44ch} }
 </style>
 </head>
 <body>
@@ -4931,6 +5006,16 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
           </div>
         </div>
 
+        <h3>笔与原点命令</h3>
+        <div class="devbtns">
+          <button class="btn ghost" data-devcmd="pen_up" type="button">测试抬笔</button>
+          <button class="btn ghost" data-devcmd="pen_down" type="button">测试落笔</button>
+          <button class="btn ghost" data-devcmd="zero" type="button">设为原点 G92 (XYZ)</button>
+          <button class="btn ghost" data-devcmd="zero_z" type="button">仅设 Z0 (G92 Z0)</button>
+          <button class="btn ghost" data-devcmd="home" type="button">抬笔回原点</button>
+          <button class="btn ghost" data-devcmd="unlock" type="button">解锁 $X</button>
+          <button class="btn ghost" data-devcmd="trace" type="button">抬笔走框巡边</button>
+        </div>
       </div>
 
       <div class="devcol">
@@ -4969,16 +5054,6 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
         </div>
         <div class="hint" id="devCmdReply">未连接时不可发送。</div>
         <div class="devmeta" id="devMeta"></div>
-        <h3>笔与原点命令</h3>
-        <div class="devbtns">
-          <button class="btn ghost" data-devcmd="pen_up" type="button">测试抬笔</button>
-          <button class="btn ghost" data-devcmd="pen_down" type="button">测试落笔</button>
-          <button class="btn ghost" data-devcmd="zero" type="button">设为原点 G92 (XYZ)</button>
-          <button class="btn ghost" data-devcmd="zero_z" type="button">仅设 Z0 (G92 Z0)</button>
-          <button class="btn ghost" data-devcmd="home" type="button">抬笔回原点</button>
-          <button class="btn ghost" data-devcmd="unlock" type="button">解锁 $X</button>
-          <button class="btn ghost" data-devcmd="trace" type="button">抬笔走框巡边</button>
-        </div>
       </div>
 
         <div class="devcol speed-col" id="tbSpeedWrap">
