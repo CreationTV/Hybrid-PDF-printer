@@ -4724,6 +4724,18 @@ body{min-height:100vh}
 /* ===== 第 18 轮：滚动容器归到 html（body 也 auto 时 sticky 不生效） ===== */
 html{overflow-y:auto!important;overflow-x:hidden!important;height:auto!important}
 body{overflow:visible!important;height:auto!important;min-height:100vh}
+
+/* ===== 第 19 轮：PDF / 手动输入 整段切换；右侧预览随滚动保持可见 ===== */
+#stepText .sec{margin-top:0}
+#stepText textarea{min-height:170px}
+.panel.results{position:sticky;top:12px;align-self:start;max-height:calc(100vh - 24px);overflow:auto}
+
+/* 第 19 轮修正：4604 行的 .form-body>.step{display:block!important} 会压过 inline style，
+   整段切换必须用同权重+!important 的类规则 */
+.form-body > #stepText{display:none!important}
+.form-body.text-mode > #stepText{display:block!important}
+.form-body.text-mode > #step1,
+.form-body.text-mode > #step4{display:none!important}
 </style>
 </head>
 <body>
@@ -4839,6 +4851,34 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     </div>
 
     </div>
+    <div class="step" id="stepText" style="display:none">
+      <h2 class="sec"><span class="step">1</span>手动输入文字</h2>
+      <textarea id="editorText" placeholder="在此输入或粘贴任意文字，支持多段落、换行、中英数混合与符号…"></textarea>
+      <div class="row">
+        <button class="btn ghost" id="fillSampleText" type="button">填入示例文本</button>
+        <button class="btn ghost" id="clearText" type="button">清空</button>
+      </div>
+      <div class="hint" id="textStats">0 字 · 0 行</div>
+      <div class="grid2">
+        <div><label class="f">字号 (mm)</label><input type="number" id="fontSize" value="5.5" step="0.1" min="1"></div>
+        <div><label class="f">行距倍率</label><input type="number" id="lineSpacing" value="1.6" step="0.05" min="0.8"></div>
+      </div>
+      <div class="grid2">
+        <div><label class="f">对齐方式</label>
+          <select id="align"><option value="left" selected>左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select>
+        </div>
+        <div><label class="f">纸张</label>
+          <select id="paperSize"><option value="210x297" selected>A4 210×297</option><option value="148x210">A5 148×210</option><option value="216x279">Letter 216×279</option></select>
+        </div>
+      </div>
+      <div class="grid2">
+        <div><label class="f">左边距 (mm)</label><input type="number" id="marginLeft" value="15" step="1" min="0"></div>
+        <div><label class="f">右边距 (mm)</label><input type="number" id="marginRight" value="15" step="1" min="0"></div>
+        <div><label class="f">上边距 (mm)</label><input type="number" id="marginTop" value="15" step="1" min="0"></div>
+        <div><label class="f">下边距 (mm)</label><input type="number" id="marginBottom" value="15" step="1" min="0"></div>
+      </div>
+      <label class="chk" style="margin-top:9px"><input type="checkbox" id="drawRuledLines"> 绘制横格线</label>
+    </div>
     <div class="step" id="step2" role="tabpanel">
     <h2 class="sec"><span class="step">2</span>手写字库</h2>
     <label class="f">搜索字库</label>
@@ -4879,34 +4919,6 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       </div>
     </div>
 
-    <div id="textMode" style="display:none">
-      <h2>手动输入文字</h2>
-      <textarea id="editorText" placeholder="在此输入或粘贴任意文字，支持多段落、换行、中英数混合与符号…"></textarea>
-      <div class="row">
-        <button class="btn ghost" id="fillSampleText" type="button">填入示例文本</button>
-        <button class="btn ghost" id="clearText" type="button">清空</button>
-      </div>
-      <div class="hint" id="textStats">0 字 · 0 行</div>
-      <div class="grid2">
-        <div><label class="f">字号 (mm)</label><input type="number" id="fontSize" value="5.5" step="0.1" min="1"></div>
-        <div><label class="f">行距倍率</label><input type="number" id="lineSpacing" value="1.6" step="0.05" min="0.8"></div>
-      </div>
-      <div class="grid2">
-        <div><label class="f">对齐方式</label>
-          <select id="align"><option value="left" selected>左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select>
-        </div>
-        <div><label class="f">纸张</label>
-          <select id="paperSize"><option value="210x297" selected>A4 210×297</option><option value="148x210">A5 148×210</option><option value="216x279">Letter 216×279</option></select>
-        </div>
-      </div>
-      <div class="grid2">
-        <div><label class="f">左边距 (mm)</label><input type="number" id="marginLeft" value="15" step="1" min="0"></div>
-        <div><label class="f">右边距 (mm)</label><input type="number" id="marginRight" value="15" step="1" min="0"></div>
-        <div><label class="f">上边距 (mm)</label><input type="number" id="marginTop" value="15" step="1" min="0"></div>
-        <div><label class="f">下边距 (mm)</label><input type="number" id="marginBottom" value="15" step="1" min="0"></div>
-      </div>
-      <label class="chk" style="margin-top:9px"><input type="checkbox" id="drawRuledLines"> 绘制横格线</label>
-    </div>
 
     </div>
     <div class="step" id="step5" role="tabpanel">
@@ -5535,9 +5547,12 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     document.querySelectorAll('.modetab').forEach(function(btn){
       btn.classList.toggle('active', btn.dataset.mode === MODE);
     });
-    $('pdfSourceBlock').style.display = MODE === 'pdf' ? 'block' : 'none';
-    $('pdfFilterBlock').style.display = MODE === 'pdf' ? 'block' : 'none';
-    $('textMode').style.display = MODE === 'text' ? 'block' : 'none';
+    var fb = document.querySelector('.form-body');
+    if (fb) fb.classList.toggle('text-mode', MODE === 'text');
+    var srcBlock = $('pdfSourceBlock'), filtBlock = $('pdfFilterBlock'), txtMode = $('textMode');
+    if (srcBlock) srcBlock.style.display = 'block';
+    if (filtBlock) filtBlock.style.display = 'block';
+    if (txtMode) txtMode.style.display = 'block';
     $('generate').textContent = MODE === 'text' ? '✍ 生成手写文字并预览' : '⚙ 生成并仿真预览';
     const h3 = $('empty').querySelector('h3');
     const p = $('empty').querySelector('p');
