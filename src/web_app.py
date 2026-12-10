@@ -4599,6 +4599,50 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .side-rail #pageBadges .badge{max-width:100%;height:auto;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.3}
 .side-rail #elemPanel{position:static!important;flex:0 0 auto;top:auto!important}
 .side-rail #scaleBar{flex-wrap:wrap;gap:4px}
+
+/* ===== 第 11 轮：左栏两个父级折叠（转换设置 / 预览与信息）；原右侧边栏并入左栏 ===== */
+.form-body > .step{display:block!important;padding:0 12px 10px;border:0;background:none}
+.form-body > .step + .step{border-top:1px dashed var(--color-line);padding-top:10px;margin-top:2px}
+.form-body > .step:first-of-type{padding-top:8px}
+.form-body.steps-hidden > .step{display:none!important}
+.acc-head{display:flex;align-items:center;gap:8px;width:100%;height:38px;margin:0;padding:0 12px;border:0;border-radius:0;
+  background:var(--color-surface-2);color:var(--color-text);font:600 13px/1 var(--font-sans);text-align:left;cursor:pointer}
+.acc-head:hover{background:var(--color-surface-3)}
+.acc-head .acc-sub{margin-left:auto;font-weight:400;font-size:var(--fs-11);color:var(--color-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc-head::before{content:"▾";flex:0 0 auto;width:10px;font-size:10px;color:var(--color-muted)}
+.acc-head:not(.on)::before{content:"▸"}
+.acc-head.on{border-bottom:1px solid var(--color-line)}
+#sideRail.acc-hidden{display:none}
+.form-body #sideRail{display:flex;flex-direction:column;gap:10px;height:auto;max-height:none;overflow:visible;
+  border:0;border-radius:0;padding:10px 12px 12px;background:none}
+.form-body #sideRail > *{width:100%;min-width:0;margin:0;padding-left:0;padding-right:0}
+#content{grid-template-columns:minmax(0,1fr)}
+.form-body #pageBadges .badge{font-size:var(--fs-11);padding:2px 7px}
+.form-body #statgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+
+/* 第 11 轮修正：左栏父级不被 flex 压缩 */
+.form-body > .step,.form-body > .acc-head,.form-body > #sideRail{flex:0 0 auto!important;min-height:0}
+.form-body{overflow-y:auto!important}
+
+/* 第 11 轮修正 2：步骤不再各自滚动（整栏滚动），机器设置浮层压住设备页 */
+.form-body > .step{max-height:none!important;overflow:visible!important;height:auto!important}
+.toolbar{position:relative;z-index:800}
+#tbMachineWrap{position:relative;z-index:810}
+#machinePop{z-index:820}
+
+/* 第 11 轮修正 3：背景图面板收起时内容真正隐藏，不再溢出压住生成按钮/预览信息 */
+#bgPanel{height:auto!important;max-height:none!important;overflow:visible!important}
+#bgPanel:not([open]) > .bgbody{display:none!important}
+#bgPanel[open] > .bgbody{display:block}
+
+/* 第 11 轮修正 4：窄屏堆叠时状态栏回到文档流末尾，避免盖住滚动内容 */
+@media (max-width:1180px){
+  .statusbar{position:static!important}
+  .app{height:auto!important;min-height:auto!important}
+}
+
+/* 第 11 轮修正 5：状态栏常驻文档流末尾（各面板自身滚动，不需要悬浮） */
+.statusbar{position:static!important}
 </style>
 </head>
 <body>
@@ -4692,13 +4736,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 <main class="workspace" id="viewConvert">
   <section class="panel form">
     <div class="form-body">
-    <div class="stepper" id="stepper" role="tablist" aria-label="转换步骤">
-      <button class="on" data-step="1" type="button" role="tab" aria-selected="true">文档</button>
-      <button data-step="2" type="button" role="tab" aria-selected="false">字库</button>
-      <button data-step="3" type="button" role="tab" aria-selected="false">参数</button>
-      <button data-step="4" type="button" role="tab" aria-selected="false">过滤</button>
-      <button data-step="5" type="button" role="tab" aria-selected="false">输出</button>
-    </div>
+    <button class="acc-head on" id="accConvertHead" type="button" aria-expanded="true"><span class="acc-t">转换设置</span><span class="acc-sub">文档 · 字库 · 参数 · 过滤 · 输出</span></button>
     <div class="step active" id="step1" role="tabpanel">
     <div class="modebar">
       <button class="modetab active" data-mode="pdf" type="button">PDF 混合转换</button>
@@ -4878,32 +4916,8 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
     <button class="btn ghost big" id="calibrate" type="button" style="margin-top:9px">生成 Z 轴校准卡</button>
     <div class="hint">转换在本地完成，不会上传到任何服务器；3 页通常需要数秒。</div>
     </div>
-    </div>
-  </section>
-
-  <section class="panel results" id="results">
-    <div class="convert-progress main" id="cpMain" aria-live="polite">
-      <div class="cp-head"><span>PDF → 单线手写体 → G-code 预览</span><span class="pct" id="cpMainPct">0.0%</span></div>
-      <div class="cp-bar"><div id="cpMainFill"></div></div>
-      <div class="cp-meta">
-        <span class="stage" id="cpMainStage">等待开始…</span>
-        <span class="page" id="cpMainPage">—</span>
-        <span class="time" id="cpMainTime">已用 0.0s</span>
-      </div>
-    </div>
-
-
-
-    <div class="empty" id="empty">
-      <div class="glyph"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></div>
-      <h3>等待生成</h3>
-      <p>上传 PDF 或加载内置示例，选择字库与参数后点击“生成并仿真预览”。<br>
-      每页会产出纸面成稿图、原 PDF 叠合图、刀路诊断图与可交互的书写回放。</p>
-    </div>
-    <div id="content" style="display:none">
-      <div id="msg" class="msg"></div>
-              <div class="viewbox" id="viewbox"></div>
-<div class="side-rail" id="sideRail">
+    <button class="acc-head on" id="accPreviewHead" type="button" aria-expanded="true"><span class="acc-t">预览与信息</span><span class="acc-sub">页面 · 视图 · 缩放 · 统计</span></button>
+    <div class="side-rail" id="sideRail">
         <div class="pagebar">
           <div class="tabs" id="pageTabs"></div>
           <div class="badges" id="pageBadges"></div>
@@ -4956,6 +4970,32 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
         <div class="statgrid" id="statgrid"></div>
         <div class="actions" id="pageActions"></div>
       </div>
+    </div>
+  </section>
+
+  <section class="panel results" id="results">
+    <div class="convert-progress main" id="cpMain" aria-live="polite">
+      <div class="cp-head"><span>PDF → 单线手写体 → G-code 预览</span><span class="pct" id="cpMainPct">0.0%</span></div>
+      <div class="cp-bar"><div id="cpMainFill"></div></div>
+      <div class="cp-meta">
+        <span class="stage" id="cpMainStage">等待开始…</span>
+        <span class="page" id="cpMainPage">—</span>
+        <span class="time" id="cpMainTime">已用 0.0s</span>
+      </div>
+    </div>
+
+
+
+    <div class="empty" id="empty">
+      <div class="glyph"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></div>
+      <h3>等待生成</h3>
+      <p>上传 PDF 或加载内置示例，选择字库与参数后点击“生成并仿真预览”。<br>
+      每页会产出纸面成稿图、原 PDF 叠合图、刀路诊断图与可交互的书写回放。</p>
+    </div>
+    <div id="content" style="display:none">
+      <div id="msg" class="msg"></div>
+              <div class="viewbox" id="viewbox"></div>
+
     </div>
     <div class="loading" id="loading" style="display:none">
       <div class="spinner"></div>
@@ -8724,17 +8764,16 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 </script>
 <script>
 (function(){
-  const body=document.querySelector('.form-body');
-  if(!body) return;
-  const steps=[...body.querySelectorAll(':scope > .step')];
-  const btns=[...document.querySelectorAll('#stepper button')];
-  const show=(n)=>{
-    steps.forEach((s,i)=>s.classList.toggle('active',i===n));
-    btns.forEach((b,i)=>{const on=i===n;b.classList.toggle('on',on);b.setAttribute('aria-selected',on?'true':'false');});
-  };
-  btns.forEach((b,i)=>b.addEventListener('click',()=>show(i)));
-  const tm=document.getElementById('textMode');
-  if(tm&&steps[0]) steps[0].appendChild(tm);
+  const fb=document.querySelector('.form-body');
+  const h1=document.getElementById('accConvertHead'), h2=document.getElementById('accPreviewHead');
+  const rail=document.getElementById('sideRail');
+  const setA=(open)=>{ if(fb) fb.classList.toggle('steps-hidden',!open); if(h1){h1.classList.toggle('on',open);h1.setAttribute('aria-expanded',open?'true':'false');} };
+  const setB=(open)=>{ if(rail) rail.classList.toggle('acc-hidden',!open); if(h2){h2.classList.toggle('on',open);h2.setAttribute('aria-expanded',open?'true':'false');} };
+  if(h1) h1.addEventListener('click',()=>setA(h1.getAttribute('aria-expanded')!=='true'));
+  if(h2) h2.addEventListener('click',()=>setB(h2.getAttribute('aria-expanded')!=='true'));
+  setA(true); setB(true);
+  const tm=document.getElementById('textMode'), s1=document.getElementById('step1');
+  if(tm&&s1) s1.insertBefore(tm, s1.firstChild);
   const tg=document.getElementById('tbGenerate'), g=document.getElementById('generate');
   if(tg&&g) tg.addEventListener('click',()=>g.click());
   const sv=new URLSearchParams(location.search).get('view');
