@@ -4673,6 +4673,27 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   .panel.form{height:auto!important;max-height:none!important}
   .form-body{overflow:visible!important;max-height:none!important;height:auto!important}
 }
+
+/* 第 14 轮：左栏取消内部滚动（随文档滚动），彻底消除"内容滚出容器后压住标题栏/状态栏"的矩形相交；
+   徽标与统计卡改为高度自适应（不再按单行高度裁切） */
+.panel.form{height:auto!important;max-height:none!important;overflow:visible!important}
+.form-body{overflow:visible!important;max-height:none!important;height:auto!important}
+.workspace{align-items:flex-start}
+.acc-head{position:static!important;box-shadow:none}
+.form-body #pageBadges .badge{height:auto!important;min-height:22px;line-height:1.35;padding:2px 8px;display:inline-flex;align-items:center;white-space:normal;overflow:visible;max-width:100%}
+.form-body #statgrid .stat{height:auto!important;align-content:start;row-gap:2px}
+.form-body #statgrid .stat .v{white-space:normal}
+
+/* 第 14 轮修正：整页随内容增长（不再用视口高度裁切左栏），文档自身滚动 */
+.app{height:auto!important;min-height:100vh}
+.workspace{height:auto!important;overflow:visible!important;align-items:flex-start}
+.panel.results{min-height:596px;height:auto}
+
+/* 第 15 轮：整页滚动方案下把「预览与信息」提到左栏最上（画布不再沉到 1300px 处），设置在其下 */
+.form-body{display:flex;flex-direction:column}
+.form-body > #accPreviewHead{order:-6}
+.form-body > #sideRail{order:-5}
+.form-body > #accConvertHead{order:-4}
 </style>
 </head>
 <body>
