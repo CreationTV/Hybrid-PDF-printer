@@ -4454,6 +4454,46 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   .devgrid{grid-template-columns:1fr}
   #devicePanel .devcol{overflow:visible}
 }
+
+/* ===== 第 6 轮：结果区不裁切、统计卡不重叠 ===== */
+#pageBadges{flex-wrap:wrap;overflow:visible;row-gap:4px}
+#pageBadges .badge{max-width:none;white-space:normal;overflow:visible;text-overflow:clip;flex:0 0 auto}
+#viewTabs{flex-wrap:wrap;overflow:visible;row-gap:4px}
+#viewTabs .viewtab{white-space:nowrap;flex:0 0 auto}
+#scaleBar{flex-wrap:wrap;overflow:visible;row-gap:4px}
+#scaleBar .btn{min-width:46px;white-space:nowrap}
+#statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));grid-auto-rows:min-content;align-content:start;gap:6px 10px;overflow:auto;max-height:212px;padding-right:2px}
+#statgrid .stat{display:flex;flex-direction:column;gap:1px;min-width:0;overflow:hidden;padding:4px 6px;border-radius:6px}
+#statgrid .stat .k,#statgrid .stat .v{min-width:0;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;white-space:normal}
+#elemBatchBar{flex-wrap:wrap;overflow:visible;row-gap:4px}
+#elemBatchBar > span{white-space:normal;overflow:visible}
+:root[data-theme="dark"] #elemBatchBar > span,:root[data-theme="dark"] #elemBatchBar .k{color:#C9D6E8}
+:root[data-theme="dark"] #elemBatchBar .v{color:#9FB2CC}
+
+/* 第 6 轮修正：右侧信息栏显式分行，编辑栏不再压住统计卡 */
+@media (min-width:1200px){
+  #content[style*="display: block"],#content[style*="display:block"]{grid-template-rows:auto auto auto auto auto auto;grid-auto-flow:row;row-gap:6px}
+  #viewbox{grid-column:1;grid-row:1/7}
+  #pagebar{grid-row:1}
+  #viewTabs{grid-row:2}
+  #scaleBar{grid-row:3}
+  #elemPanel{grid-row:4;position:static!important;max-height:none!important;overflow:visible!important}
+  #statgrid{grid-row:5;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;max-height:150px;overflow:auto;align-content:start}
+  #statgrid .stat{display:flex;align-items:baseline;justify-content:space-between;gap:6px;min-width:0;overflow:hidden;padding:2px 8px}
+  #statgrid .stat .k{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #statgrid .stat .v{flex:0 0 auto;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+  #pageActions{grid-row:6}
+}
+
+/* 第 7 轮：设备页四模块等宽 */
+.devgrid{grid-template-columns:repeat(4,minmax(0,1fr))}
+#devicePanel .devsend .btn,#devicePanel #devOpenLive,#devicePanel #devProgressText{white-space:normal;line-height:1.25;min-height:28px}
+#devicePanel .speed-col .speed-actions .btn,#devicePanel .speed-col .presetbar .btn{white-space:normal;height:auto;min-height:26px;line-height:1.2;text-align:center}
+/* 第 7 轮：批量缩放栏文字改用类，随主题换色（原先写死 inline #24508f / #5b7195） */
+#elemBatchBar .batch-k{color:#24508f}
+#elemBatchBar .batch-v{color:#5b7195}
+:root[data-theme="dark"] #elemBatchBar .batch-k{color:#C9D6E8}
+:root[data-theme="dark"] #elemBatchBar .batch-v{color:#A8BAD2}
 </style>
 </head>
 <body>
@@ -4795,12 +4835,12 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
           <label class="chk"><input type="checkbox" id="elemShowHidden"> 显示已隐藏框</label>
         </div>
         <div class="elembatchbar" id="elemBatchBar">
-          <span style="font-size:12px;font-weight:700;color:#24508f">🔍 批量缩放选中项：</span>
+          <span class="batch-k" style="font-size:12px;font-weight:700">🔍 批量缩放选中项：</span>
           <button class="btn ghost" type="button" data-batch-mul="0.9" disabled>−10%</button>
           <button class="btn ghost" type="button" data-batch-mul="1.1" disabled>+10%</button>
           <button class="btn ghost" type="button" data-batch-mul="1.2" disabled>+20%</button>
           <button class="btn ghost" type="button" data-batch-mul="1.5" disabled>+50%</button>
-          <span style="font-size:12px;color:#5b7195;margin-left:4px">设为倍率(%)</span>
+          <span class="batch-v" style="font-size:12px;margin-left:4px">设为倍率(%)</span>
           <input type="number" id="elemBatchScalePct" value="120" step="5" min="15" max="800" disabled>
           <button class="btn ghost primary" id="elemBatchScaleApply" type="button" disabled>✓ 批量缩放</button>
           <label class="chk" title="勾选时以选区联合框左上角为锚点同步放大间距，避免多行放大后重叠；取消勾选时每个元素在各自原地缩放"><input type="checkbox" id="elemBatchGroupAnchor" checked> 整体间距联动</label>
