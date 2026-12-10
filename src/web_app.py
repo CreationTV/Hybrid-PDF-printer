@@ -4590,6 +4590,15 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 
 /* 第 9 轮修正 7：窄屏状态行限宽，主动折成两行 */
 @media (max-width:1200px){ #devicePanel #devSpeedLive{max-width:44ch} }
+
+/* ===== 第 10 轮：边栏内页签条/徽标不再裁切、参数栏不压缩放条 ===== */
+.side-rail > *{margin-top:0!important;margin-bottom:0!important}
+.side-rail #pagebar{height:auto!important;flex:0 0 auto!important;flex-wrap:wrap;align-items:flex-start;gap:6px;padding:4px 0}
+.side-rail #pageTabs{width:100%;flex-wrap:wrap;gap:4px}
+.side-rail #pageBadges{margin-left:0;overflow:visible;flex-wrap:wrap;gap:4px;width:100%}
+.side-rail #pageBadges .badge{max-width:100%;height:auto;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.3}
+.side-rail #elemPanel{position:static!important;flex:0 0 auto;top:auto!important}
+.side-rail #scaleBar{flex-wrap:wrap;gap:4px}
 </style>
 </head>
 <body>
