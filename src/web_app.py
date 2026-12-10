@@ -4410,6 +4410,50 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   #statgrid .stat{min-width:0;padding:2px 8px;display:flex;align-items:baseline;justify-content:space-between;gap:8px}
   #statgrid .stat .v{overflow:hidden;text-overflow:ellipsis}
 }
+
+/* ===== 第 5 轮：实时调速回到设备页（发送控制右侧），四栏 ===== */
+.devgrid{grid-template-columns:minmax(0,318px) minmax(0,1fr) minmax(0,252px) minmax(0,296px)}
+#devicePanel .speed-col{display:flex;flex-direction:column;gap:8px;overflow:hidden}
+#devicePanel .speed-col > h3{margin:0 0 2px}
+#devicePanel .speed-col #btnSpeed,#devicePanel .speed-col .pop-head,#devicePanel .speed-col #speedPopClose{display:none}
+#devicePanel .speed-col .popover{position:static;display:block!important;border:0;box-shadow:none;padding:0;background:none;width:auto;max-width:none}
+#devicePanel .speed-col .speedgrid{grid-template-columns:1fr 1fr;gap:6px 8px}
+#devicePanel .speed-col .presetbar{display:flex;flex-wrap:wrap;gap:4px}
+#devicePanel .speed-col .presetbar .btn{height:24px;font-size:11px;padding:0 6px}
+#devicePanel .speed-col .speed-actions{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+#devicePanel .speed-col .speed-actions .btn{height:26px;font-size:11px;padding:0 4px}
+#devicePanel .speed-col .speed-actions .btn.primary{grid-column:1/-1}
+#devicePanel .speed-col .speed-live{font-size:11px;line-height:1.4;color:var(--color-muted)}
+#devicePanel .speed-col .hint{font-size:11px;line-height:1.35}
+
+/* ===== 设计检查 28 项：截断 / 重叠 / 对比度 / 点击区 ===== */
+#scaleBar .btn{height:24px;min-height:24px}
+.bgrow{flex-wrap:wrap}
+.bgrow .btn,.bgmodebar .btn{height:auto;min-height:26px;white-space:normal;line-height:1.3;padding-top:4px;padding-bottom:4px}
+.bggrid label,.bggrid .f{white-space:normal;line-height:1.3}
+#statgrid .stat{display:block;min-width:0}
+#statgrid{max-height:200px;overflow:auto}
+#elemBatchBar{flex-wrap:wrap;gap:4px 6px}
+#elemBatchBar span,#elemBatchBar .k,#elemBatchBar .v{white-space:normal;line-height:1.35}
+#step1,#step2,#step3,#step4,#step5{overflow:auto;min-height:0}
+:root[data-theme="dark"] #msg{color:#5FE3AE}
+:root[data-theme="dark"] #pageTabs .tab.active{background:#3D68E0;border-color:#3D68E0;color:#fff}
+:root[data-theme="dark"] #elemBatchBar span{color:#C9D6E8}
+:root[data-theme="dark"] #axisHintLeft,:root[data-theme="dark"] #axisHintLeft span{color:#8FB0FF}
+:root[data-theme="dark"] #viewTabs .viewtab{color:#B7C6DD}
+:root[data-theme="dark"] #viewTabs .viewtab.active{color:#fff;background:#2C4C86;border-color:#2C4C86}
+/* 第 5 轮修正：字号 ≥12px、窄屏回落单列、命令按钮不折行 */
+#devicePanel .speed-col .hint,#devicePanel .speed-col .speed-live{font-size:var(--fs-12)}
+#devicePanel .speed-col .presetbar .btn,#devicePanel .speed-col .speed-actions .btn{font-size:var(--fs-12)}
+#devicePanel .speed-col .presetbar .btn{height:26px}
+#devicePanel .speed-col .speed-actions .btn{height:28px}
+#devicePanel .devbtns{grid-template-columns:repeat(2,minmax(0,1fr))}
+#devicePanel .devbtns .btn{white-space:nowrap;font-size:var(--fs-12);padding-left:6px;padding-right:6px}
+#devicePanel .devsend .btn,#devicePanel #devOpenLive,#devicePanel #devProgressText{white-space:nowrap}
+@media(max-width:1080px){
+  .devgrid{grid-template-columns:1fr}
+  #devicePanel .devcol{overflow:visible}
+}
 </style>
 </head>
 <body>
@@ -4491,45 +4535,6 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
           <div class="hint" id="axesLiveHint">轴向实时同步：等待操作…</div>
         
           </div>
-        </div>
-      </div>
-    </div>
-    <div class="tb-item" id="tbSpeedWrap">
-      <button class="btn ghost" id="btnSpeed" type="button" aria-haspopup="dialog" aria-expanded="false" title="展开实时调速">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17a8 8 0 0 1 16 0"/><path d="M12 17 16 10"/><circle cx="12" cy="17" r="1.6"/></svg>
-        实时调速
-      </button>
-      <div class="popover" id="speedPop" role="dialog" aria-label="实时调速" hidden>
-        <div class="pop-head"><b>实时调速</b><span class="pop-sub">运行中可调，不设上下限</span>
-          <button class="btn ghost icon" id="speedPopClose" type="button" aria-label="收起实时调速">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>
-          </button>
-        </div>
-        <div class="pop-body">
-        <div class="hint">所有速度字段都<b>不设任何上下限</b>，也不强制 rapid_rate ≥ feed_rate；
-          仅要求是有限正数。点击【立即应用速度】后，下一行 G-code 立刻使用新 F 值（运行中同样生效）。</div>
-        <div class="speedgrid">
-          <div><label class="f">绘制速度 feed_rate</label><input type="number" id="spFeed" value="3000" step="100" placeholder="任意正数"></div>
-          <div><label class="f">空跑速度 rapid_rate</label><input type="number" id="spRapid" value="6000" step="100" placeholder="任意正数"></div>
-          <div><label class="f">Z 轴速度 z_speed</label><input type="number" id="spZ" value="5000" step="100" placeholder="任意正数"></div>
-          <div><label class="f">点动速度 jog_speed</label><input type="number" id="spJog" value="6000" step="100" placeholder="任意正数"></div>
-          <div><label class="f">实时倍率 speed_scale</label><input type="number" id="spScale" value="1.0" step="0.1" placeholder="任意正数"></div>
-        </div>
-        <div class="presetbar" id="liveSpeedPresets">
-          <span class="presetlabel">一键速度预设：</span>
-          <button class="btn ghost" data-speed-preset="fine" type="button">精细慢速 (1500/3000)</button>
-          <button class="btn ghost" data-speed-preset="standard" type="button">标准快速 (3000/6000)</button>
-          <button class="btn ghost" data-speed-preset="turbo" type="button">极速 (6000/12000)</button>
-        </div>
-        <div class="speed-actions">
-          <button class="btn primary" id="devSpeedApply" type="button">立即应用速度（运行中可调）</button>
-          <button class="btn ghost" id="devSpeedReset" type="button">重置倍率 1.0x</button>
-          <button class="btn ghost" data-feed-override="dec10" type="button">−10%</button>
-          <button class="btn ghost" data-feed-override="reset" type="button">100%</button>
-          <button class="btn ghost" data-feed-override="inc10" type="button">+10%</button>
-        </div>
-        <div class="speed-live" id="devSpeedLive">实时速度：等待连接…</div>
-        <div class="hint" id="traceInkHint">当前页文字边界：生成预览后显示（巡边严格按 ink_bounds 走文字紧致外接框）</div>
         </div>
       </div>
     </div>
@@ -4910,6 +4915,47 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
           <button class="btn ghost" data-devcmd="home" type="button">抬笔回原点</button>
           <button class="btn ghost" data-devcmd="unlock" type="button">解锁 $X</button>
           <button class="btn ghost" data-devcmd="trace" type="button">抬笔走框巡边</button>
+        </div>
+      </div>
+
+        <div class="devcol speed-col" id="tbSpeedWrap">
+        <button class="btn ghost" id="btnSpeed" hidden type="button" aria-haspopup="dialog" aria-expanded="false" title="展开实时调速">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17a8 8 0 0 1 16 0"/><path d="M12 17 16 10"/><circle cx="12" cy="17" r="1.6"/></svg>
+          实时调速
+        </button>
+        <div class="popover" id="speedPop" role="dialog" aria-label="实时调速">
+          <h3>实时调速</h3>
+          <div class="pop-head" hidden><b>实时调速</b><span class="pop-sub">运行中可调，不设上下限</span>
+            <button class="btn ghost icon" id="speedPopClose" type="button" aria-label="收起实时调速">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg>
+            </button>
+          </div>
+          <div class="pop-body">
+          <div class="hint">所有速度字段都<b>不设任何上下限</b>，也不强制 rapid_rate ≥ feed_rate；
+            仅要求是有限正数。点击【立即应用速度】后，下一行 G-code 立刻使用新 F 值（运行中同样生效）。</div>
+          <div class="speedgrid">
+            <div><label class="f">绘制速度 feed_rate</label><input type="number" id="spFeed" value="3000" step="100" placeholder="任意正数"></div>
+            <div><label class="f">空跑速度 rapid_rate</label><input type="number" id="spRapid" value="6000" step="100" placeholder="任意正数"></div>
+            <div><label class="f">Z 轴速度 z_speed</label><input type="number" id="spZ" value="5000" step="100" placeholder="任意正数"></div>
+            <div><label class="f">点动速度 jog_speed</label><input type="number" id="spJog" value="6000" step="100" placeholder="任意正数"></div>
+            <div><label class="f">实时倍率 speed_scale</label><input type="number" id="spScale" value="1.0" step="0.1" placeholder="任意正数"></div>
+          </div>
+          <div class="presetbar" id="liveSpeedPresets">
+            <span class="presetlabel">一键速度预设：</span>
+            <button class="btn ghost" data-speed-preset="fine" type="button">精细慢速 (1500/3000)</button>
+            <button class="btn ghost" data-speed-preset="standard" type="button">标准快速 (3000/6000)</button>
+            <button class="btn ghost" data-speed-preset="turbo" type="button">极速 (6000/12000)</button>
+          </div>
+          <div class="speed-actions">
+            <button class="btn primary" id="devSpeedApply" type="button">立即应用速度（运行中可调）</button>
+            <button class="btn ghost" id="devSpeedReset" type="button">重置倍率 1.0x</button>
+            <button class="btn ghost" data-feed-override="dec10" type="button">−10%</button>
+            <button class="btn ghost" data-feed-override="reset" type="button">100%</button>
+            <button class="btn ghost" data-feed-override="inc10" type="button">+10%</button>
+          </div>
+          <div class="speed-live" id="devSpeedLive">实时速度：等待连接…</div>
+          <div class="hint" id="traceInkHint">当前页文字边界：生成预览后显示（巡边严格按 ink_bounds 走文字紧致外接框）</div>
+          </div>
         </div>
       </div>
 
@@ -8370,10 +8416,11 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
     var wrap = $("tbSpeedWrap"), btn = $("btnSpeed"), pop = $("speedPop");
     if (!wrap || !btn || !pop) return;
     var close = $("speedPopClose");
+    // 第 5 轮：实时调速已移入设备页常驻列，弹层开关只保留空实现
     function setOpen(open){
-      pop.hidden = !open;
-      btn.setAttribute("aria-expanded", open ? "true" : "false");
-      wrap.classList.toggle("open", open);
+      pop.hidden = false;
+      btn.setAttribute("aria-expanded", "false");
+      wrap.classList.remove("open");
     }
     btn.addEventListener("click", function(ev){ ev.stopPropagation(); setOpen(pop.hidden); });
     if (close) close.addEventListener("click", function(){ setOpen(false); btn.focus(); });
