@@ -4710,6 +4710,20 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .side-rail #elemBatchBar input[type="checkbox"]{width:24px!important;height:24px!important;min-width:24px!important;
   left:0!important;top:50%!important;transform:translateY(-50%)!important;margin:0!important}
 .side-rail #elemBatchBar input[type="number"]{width:100%}
+
+/* ===== 第 17 轮：整页可滚动（body 原本 overflow:hidden 把下方内容锁死）+ 模式切换吸附置顶 ===== */
+html,body{height:auto!important;overflow-y:auto!important;overflow-x:hidden!important}
+body{min-height:100vh}
+.app{overflow:visible!important;height:auto!important}
+.workspace{overflow:visible!important}
+.form-body > .modebar-top{order:-9;position:sticky;top:0;z-index:30;margin:0 0 2px;flex:0 0 auto;
+  background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--r-2);
+  box-shadow:0 4px 10px -6px rgba(15,23,42,.35)}
+.form-body > .modebar-top .modetab{height:30px}
+
+/* ===== 第 18 轮：滚动容器归到 html（body 也 auto 时 sticky 不生效） ===== */
+html{overflow-y:auto!important;overflow-x:hidden!important;height:auto!important}
+body{overflow:visible!important;height:auto!important;min-height:100vh}
 </style>
 </head>
 <body>
@@ -4803,12 +4817,12 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 <main class="workspace" id="viewConvert">
   <section class="panel form">
     <div class="form-body">
-    <button class="acc-head on" id="accConvertHead" type="button" aria-expanded="true"><span class="acc-t">转换设置</span><span class="acc-sub">文档 · 字库 · 参数 · 过滤 · 输出</span></button>
-    <div class="step active" id="step1" role="tabpanel">
-    <div class="modebar">
+    <div class="modebar modebar-top">
       <button class="modetab active" data-mode="pdf" type="button">PDF 混合转换</button>
       <button class="modetab" data-mode="text" type="button">手动输入文字</button>
     </div>
+    <button class="acc-head on" id="accConvertHead" type="button" aria-expanded="true"><span class="acc-t">转换设置</span><span class="acc-sub">文档 · 字库 · 参数 · 过滤 · 输出</span></button>
+    <div class="step active" id="step1" role="tabpanel">
 
     <div id="pdfSourceBlock">
       <h2 class="sec"><span class="step">1</span>选择源文档</h2>
