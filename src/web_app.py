@@ -4643,6 +4643,36 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 
 /* 第 11 轮修正 5：状态栏常驻文档流末尾（各面板自身滚动，不需要悬浮） */
 .statusbar{position:static!important}
+
+/* 第 12 轮：左栏内视图页签 / 缩放条换行后高度自适应，不再压到下一条 */
+#viewTabs{height:auto!important;flex:0 0 auto!important;min-height:34px;padding:4px 0;align-items:center}
+#viewTabs .viewtab{height:26px}
+#scaleBar{height:auto!important;flex:0 0 auto!important;min-height:34px;padding:2px 0}
+
+/* 第 13 轮：参数/预览区实测问题修正
+   1) 预览与信息整组移到左栏顶部（紧邻画布），转换设置在下
+   2) 页签条在左栏内高度自适应（3 页页签换行不再被裁）
+   3) 统计卡数值不再被 83px 的列宽裁掉
+   4) 组标题吸顶 */
+.form-body{display:flex;flex-direction:column}
+.form-body > #accPreviewHead{order:-4}
+.form-body > #sideRail{order:-3}
+.form-body > #accConvertHead{order:-2}
+.form-body > .step{order:-1}
+.acc-head{position:sticky;top:0;z-index:5;box-shadow:0 1px 0 var(--color-line)}
+#sideRail .pagebar,.form-body .pagebar{height:auto!important;flex:0 0 auto!important;flex-wrap:wrap;align-items:center;padding:4px 0;overflow:visible}
+#sideRail .pagebar .tabs{flex-wrap:wrap;gap:4px}
+.form-body #statgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.form-body #statgrid .stat{min-width:0;padding:6px 8px}
+.form-body #statgrid .stat .v{font-size:12px;line-height:1.3;white-space:normal;overflow-wrap:anywhere;word-break:break-word}
+.form-body #statgrid .stat .k{font-size:var(--fs-11);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 第 13 轮修正：窄屏堆叠时左栏不再内部滚动（内容全部展开，随文档滚动），
+   避免被裁掉的内容与状态栏区域产生矩形相交 */
+@media (max-width:1180px){
+  .panel.form{height:auto!important;max-height:none!important}
+  .form-body{overflow:visible!important;max-height:none!important;height:auto!important}
+}
 </style>
 </head>
 <body>
