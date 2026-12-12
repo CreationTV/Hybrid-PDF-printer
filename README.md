@@ -1,183 +1,239 @@
-# Hybrid PDF Plotter
+# 🖋️ Hybrid PDF Plotter
 
-开源的 **混合 PDF → 单线手写体 → GRBL Z 轴写字机器人** 完整工具链，提供 **Web 上位机工作台** 与 **CLI 命令行接口**，支持 A4 PDF 自动清洗转换、数学公式原位单线化、矢量流程图/表格与位图处理、画布自由拖拽排版、真实 G-code 反解析仿真预览以及 USB 串口直连发送。
+**把 PDF / Word 变成手写体 G-code，直接驱动 GRBL 写字机器人落笔。**
 
----
+开源、纯本地、断网可用：上传 → 清洗排版 → 单线手写体 → 仿真预览 → USB 串口直发，一条龙。
 
-## 核心特性
-
-### 0. Word `.docx` 直接书写（CLI + Web 同支持）
-- **上传即用**：`convert` 与 Web 工作台的「上传源文档」同时接受 **`.pdf` 与 `.docx`**；Word 文档会先渲染成标准 A4 PDF，再走完全相同的清洗 / 手写 / 公式 / 表格 / 预览 / 串口流程，元素拖拽、批量缩放、懒加载分页、叠合预览、COM9 直发等能力对 `.docx` 作业同样有效。
-- **三级转换后端**（`src/docx_converter.py`，`backend="auto"` 依次尝试）：
-  1. **LibreOffice**：检测到 `soffice` / `libreoffice`（含 `C:\Program Files[ (x86)]\LibreOffice\program\soffice.exe`）时无头转换；
-  2. **Word / WPS COM**（仅 Windows）：注册表 / 安装路径快速探测 `Word.Application`、`KWPS.Application`，用 PowerShell COM 的 `ExportAsFixedFormat(..., 17)` 导出，严格受超时约束并在 `finally` 中关闭文档与退出进程；
-  3. **内置纯 Python 渲染器**：`zipfile` + `xml.etree.ElementTree` 解析 OOXML，用已安装的 PyMuPDF 直接排版 A4 PDF，**零额外依赖、任何机器都能用**。支持 `w:sectPr` 页面尺寸与页边距（twips）、`styles.xml` 标题字号/加粗、对齐、项目符号、显式换行与分页符、OMML 公式（分式 `num/den`、上下标 `base^sup` / `base_sub`、根号 `√(…)`、n 元运算符、定界符）、内嵌图片（`wp:extent` EMU 换算 + 等比裁剪）、以及带 `w:gridSpan` / `w:vMerge` 合并单元格的表格（按行自动分页并绘制单元格边框），全文使用系统中文字体（微软雅黑 / 宋体 / 黑体，兜底 `china-s`）测量换行。
-- **旧版 `.doc`**：Web 端会明确提示“请先在 Word/WPS 中另存为 `.docx` 或 `.pdf`”；`src/docx_converter.py` 也可单独作为库调用：
-
-  ```python
-  from src.docx_converter import convert_docx_to_pdf
-  info = convert_docx_to_pdf("report.docx", "out/report.pdf")  # backend / page_count / tables ...
-  ```
-
-  也可命令行单独运行：`.venv\Scripts\python.exe -m src.docx_converter 报告.docx out/报告.pdf --backend auto`。
-
-- **探测开销只付一次**：`auto` 模式若本机 Office COM 不可用（未安装、被服务会话拦截或超时），该结论会在进程内缓存，后续上传直接走可用后端，不再重复等待；返回结果的 `fallback_notes` 会记录每个后端的尝试结论。若希望完全跳过外部探测，设置环境变量 `HYBRID_DOCX_BACKEND=builtin`（Web 工作台与 CLI 都生效）。
-
-### 1. 混合 PDF 清洗与单线手写转换
-- **三级字库手写引擎**：内置 374 套单线手写 `.tfont` 字库 + 符号兜底字库 + 系统字体缺字自动骨架化兜底，支持手写自然抖动、字距倍率、汉字最小步进调节与防溢出排版。
-- **智能噪音清洗**：一键过滤虚线框、浅底纹、页眉页脚与留白占位符，完整保留表格边框、流程图连线与细线坐标轴（含裁剪组内纯水平/垂直细线）。
-- **复杂数学公式原位单线化**：自动识别分式、求和（$\sum$）、积分（$\int$）、根号、矩阵与上下标公式块，在原位 220 DPI 整页一次渲染并按区域切片骨架化为单线矢量，精准不错位；简单行内数学则交给手写体 .tfont 绘制。
-- **矢量与嵌入式位图处理**：支持矢量去重、共线合并、最近邻路径优化；嵌入式线稿自动骨架化，灰度图支持交叉排线。
-- **纯手动文字编辑 & PDF 补字填空**：支持直接输入多段文字自动换行分页生成手写 G-code，也支持在 PDF 叠合图上点选坐标定点补字。
-- **原样直打（不换字体）**：Web 顶栏「原样直打（不换字体）」按钮、API `direct_print=true`、CLI `--direct-print`（别名 `--no-font-render`）与配置项 `handwriting.direct_print` — 跳过 `.tfont` 手写字体替换，保留 PDF / DOCX **原始排版字形**，整页单次高分辨率栅格化后按文本 span 原位切片骨架化为单线 G-code（公式 / 表格 / 图片与噪音清洗逻辑完全不变）。
-
-### 2. 画布交互自由排版与等比例缩放
-- **矩形框直接拖拽编辑（无繁琐列表）**：PDF 导入后在预览画布上自动标注文本、公式、矢量图、图片矩形框，支持拖动框内调整位置、拖动四角手柄严格等比例缩放、方向键微调、`Delete` 隐藏/恢复，松手自动重绘当前页。
-- **批量选择与批量放大**：支持空白处拉框批量多选、`Shift/Ctrl + 点击` 多选及一键「全选文字 / 全选全部」；多选后显示紫色联合外接大框，可拖角整体等比放大或使用工具栏 `−10% / +10% / +20% / +50%` 及自定义倍率批量缩放（支持「整体间距联动」防重叠）。
-- **整页等比例缩放**：支持对整页内容按当前原点锚点无损等比缩放（`50% / 75% / 100% / 125% / 150%` 或任意百分比）并即时重算 G-code。
-- **自定义背景套打参考**：支持导入作业纸 / 空白表单的图片或 PDF，支持 8 手柄自由平移与 X/Y 独立拉伸对齐，仅作屏幕叠加参考，绝不写入 G-code。
-
-### 3. G-code 级反解析预览与实时写字追踪
-- **真机级反解析仿真**：直接解析最终 `.gcode` 状态机并依据 Z 轴高度判断落笔，生成纸面成稿图、原 PDF 叠合图、刀路诊断图与单文件离线交互回放 HTML，漏抬笔拖线与越界风险一目了然。
-- **实时写字进度 Canvas**：直连发送时实时同步笔尖位置与已写/正在写/未写笔画，直观追踪书写进度。
-
-### 4. GRBL USB 串口直连与灵活机器映射
-- **串口自动识别与仿真演练**：自动置顶 CH340 / CP210x / FTDI 等 USB 串口，内置 `mock:grbl` 无硬件仿真端口。
-- **点动对零与自动设原点**：支持 XY/Z 点动、测试抬落笔、抬笔走文字紧致边框（`ink_bounds`）巡边、多页换纸暂停、暂停/继续/急停；**发送预览页前默认自动执行 `G92 X0 Y0 Z0`** 将当前笔尖位置设为起始原点。
-- **完整坐标系与轴向映射**：支持四角原点（`top_left / top_right / bottom_left / bottom_right`）、**页面边界 (`page`) / 字边界 (`ink_bounds`)** 原点参照基准切换，以及 `flip_x` / `flip_y` / `swap_xy` 实时映射（点动、巡边、G-code、预览完全一致）并持久化保存。
-- **无限制实时调速**：绘制速度、空跑速度、Z 轴速度、点动速度及实时倍率均不设上下限，运行中修改下一行即生效。
+> 适合：想把讲义/报告/公式"手写"出来的人；用 GRBL / 写字机做展板、签到、文创的人；想研究 PDF → 笔画 → G-code 全链路的人。
 
 ---
 
-## 快速开始
+## 📑 目录
 
-### 环境要求
-- Windows + Python 3.10（推荐直接使用项目独立虚拟环境 `.venv`）
-- 首次部署安装依赖：
-  ```powershell
-  .venv\Scripts\python.exe -m pip install -r requirements.txt
-  ```
-
-### 启动 Web 上位机工作台
-- **方式一（推荐）**：直接双击根目录的 [`启动工作台.bat`](./启动工作台.bat)，自动激活 `.venv` 启动服务并打开浏览器。
-- **方式二（命令行）**：
-  ```powershell
-  .venv\Scripts\python.exe run_web.py
-  # 默认监听 http://127.0.0.1:8000
-  ```
+- [✨ 亮点](#features)
+- [🚀 三分钟上手](#quickstart)
+- [🖥️ Web 工作台导览](#web)
+- [⌨️ CLI 速查](#cli)
+- [📄 Word（.docx）支持](#docx)
+- [🖨️ 硬件与连接](#hardware)
+- [❓ 常见问题](#faq)
+- [🧪 开发与测试](#dev)
+- [📁 目录结构](#tree)
+- [🙏 致谢与许可](#license)
 
 ---
 
-## CLI 命令行接口
+<a id="features"></a>
+## ✨ 亮点
 
-所有核心能力均可通过 `cli.py` 一键调用（默认读取 `config/machine_profile.yaml` 中保存的机器配置）：
+| | 能力 | 一句话说明 |
+|---|---|---|
+| 📄 | **PDF / DOCX 同一条流水线** | Word 先转 A4 PDF，之后清洗、手写、预览、串口全部通用 |
+| ✍️ | **单线手写体引擎** | 375 个 `.tfont` 字库 + 缺字骨架化兜底，抖动 / 字距 / 最小步进可调 |
+| ∑ | **公式原位单线化** | 分式、求和、积分、根号、矩阵按区域切片，不错位、不断笔 |
+| 🧹 | **智能清洗** | 一键去掉虚线框、浅底纹、页眉页脚，保留表格线、流程图、坐标轴 |
+| 🖐️ | **画布自由排版** | 框选拖动、四角等比缩放、批量多选、方向键微调、`Delete` 隐藏 |
+| 🔍 | **G-code 级仿真** | 反解析真实刀路，出纸面图 / 叠合图 / 刀路图 / 离线回放 HTML |
+| 🎮 | **设备控制台** | 点动对零、巡边、抬落笔、暂停继续急停、无级调速、实时写字进度 |
+| 🖨️ | **原样直打** | 不换字体，直接按原文排版骨架化输出（公式/表格逻辑保持一致） |
+| 🌗 | **深 / 浅色主题** | 一键切换，偏好自动记住 |
+| 🔌 | **零硬件也能玩** | 内置 `mock:grbl` 仿真端口，全套流程无机器可跑 |
+
+---
+
+<a id="quickstart"></a>
+## 🚀 三分钟上手
+
+### 1️⃣ 准备环境（只需一次）
+
+- Windows 10/11 + **Python 3.10（64 位）**
+- 安装依赖：
 
 ```powershell
-# 1. PDF 转换为 SVG / G-code / 预览图 / 离线回放
-.venv\Scripts\python.exe cli.py convert samples/demo_mixed_report.pdf --out output/demo
-
-# 1b. Word .docx 同样直接可转：先渲染成 output/<stem>/_source_from_docx.pdf，再走完全相同的 PDF 流程
-.venv\Scripts\python.exe cli.py convert "C:\报告\实验报告.docx" --pages 1-2 --out output/docx_demo
-# 需要固定渲染后端时（auto / libreoffice / office_com / builtin）：
-$env:HYBRID_DOCX_BACKEND = "builtin"   # 未装 Office 时最快且结果最稳定
-
-# 1c. 原样直打（不换字体）：跳过 .tfont 手写替换，直接保留 PDF / DOCX 原始字形单线化
-#     （Web 工作台对应顶栏「原样直打（不换字体）」按钮，配置项 handwriting.direct_print）
-.venv\Scripts\python.exe cli.py convert samples/demo_mixed_report.pdf --direct-print --out output/direct
-.venv\Scripts\python.exe cli.py convert "C:\报告\实验报告.docx" --no-font-render --pages 1 --out output/direct_docx
-
-# 指定页码、字体、原点参照与整页等比缩放
-.venv\Scripts\python.exe cli.py convert samples/taylor_formula_test.pdf --pages 1 --origin top_left --origin-ref ink_bounds --scale 1.0 --out output/taylor
-
-# 2. 纯文本直接排版为手写 G-code
-.venv\Scripts\python.exe cli.py text --text "工业机器人实验报告测试" --font-size 5.5 --out output/text_demo
-
-# 3. 反解析任意现有 .gcode 生成预览
-.venv\Scripts\python.exe cli.py preview output/demo/page_01.gcode
-
-# 4. 生成 60×60 mm Z 轴抬落笔校准卡
-.venv\Scripts\python.exe cli.py calibrate --out output/calibration
-
-# 5. 查看字库清单与本机串口
-.venv\Scripts\python.exe cli.py fonts
-.venv\Scripts\python.exe cli.py ports
-
-# 6. 串口直发（发送前默认自动 G92 X0 Y0 Z0 设原点，可用 --no-auto-zero 关闭）
-.venv\Scripts\python.exe cli.py send output/taylor/page_01.gcode --port mock:grbl --yes
-.venv\Scripts\python.exe cli.py send output/taylor/page_01.gcode --port COM9 --trace-border
+.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
----
+> 没有 `.venv`？先创建：`python -m venv .venv`，再执行上面的安装命令。
+> 首次生成会加载字库，可能慢几秒；之后走缓存。
 
-## 写字机专用 PDF 生成提示词
+### 2️⃣ 启动工作台
 
-为了用 AI 或排版脚本直接生成**大字号、满框密排、公式清晰、无浅灰底纹干扰**的高适配度 PDF，项目根目录已提供可直接复制复用的通用提示词文件：
-
-- 📄 [`PDF生成提示词_写字机专用.txt`](./PDF生成提示词_写字机专用.txt)
-
----
-
-## 机器配置与坐标系约定
-
-机器默认参数保存在 [`config/machine_profile.yaml`](./config/machine_profile.yaml)（可在 Web 底部「机器设置」中点击保存写回）：
-
-| 配置项 | 说明 |
-| --- | --- |
-| `travel.bed_width_mm` / `bed_height_mm` | 有效纸张幅面（默认 A4：`210 × 297 mm`） |
-| `z_axis.z_up` / `z_down` / `z_speed` | 抬笔高度、落笔高度与 Z 轴速度（mm / mm/min） |
-| `motion.feed_rate` / `rapid_rate` | 书写进给速度与抬笔空跑速度（无上下限限制） |
-| `coordinate.page_origin` | 原点四角：`top_left` / `top_right` / `bottom_left` / `bottom_right` |
-| `coordinate.origin_reference` | 原点参照基准：`page`（整张纸四角）或 `ink_bounds`（文字紧致外接框四角） |
-| `coordinate.flip_x` / `flip_y` / `swap_xy` | 电机方向翻转与 X/Y 轴交换（点动与 G-code 统一映射） |
-| `coordinate.content_scale` | 整页内容等比例缩放倍率（默认 `1.0`） |
-
----
-
-## 目录结构
-
-```text
-hybrid_pdf_plotter/
-├─ 启动工作台.bat                    # Windows 一键启动脚本
-├─ run_web.py                       # Web 工作台启动入口
-├─ cli.py                           # CLI 命令行主入口
-├─ PDF生成提示词_写字机专用.txt      # 通用 A4 写字机报告/公式 PDF 生成提示词
-├─ config/
-│  ├─ machine_profile.yaml          # 写字机 Z 轴 / 速度 / 轴向 / 原点持久化配置
-│  └─ pipeline_config.yaml          # 字库、过滤、公式识别、手写抖动与路径优化参数
-├─ src/
-│  ├─ models.py                     # 坐标变换、折线与配置数据模型
-│  ├─ docx_converter.py             # .docx → PDF（LibreOffice / Word·WPS COM / 内置纯 Python 渲染器）
-│  ├─ pdf_pipeline.py               # PDF 混合解析与逐元素缩放/平移管线
-│  ├─ handwrite_engine.py           # 三级手写字库排版与自然抖动引擎
-│  ├─ formula_engine.py             # 数学公式块识别与 220 DPI 整页单次渲染单线化
-│  ├─ vector_raster_engine.py       # 矢量裁剪过滤、排线与位图矢量化
-│  ├─ skeleton_utils.py             # 骨架追踪与 RDP 折线简化
-│  ├─ path_optimizer.py             # 重线去重、路径排序与 SVG 导出
-│  ├─ text_editor_pipeline.py       # 手动文字自动换行分页引擎
-│  ├─ gcode_generator.py            # GRBL G-code 生成、软限位校验与统计
-│  ├─ gcode_previewer.py            # G-code 反解析仿真与多视图预览生成
-│  ├─ calibration_card.py           # 60×60 mm Z 轴校准卡生成
-│  ├─ grbl_sender.py                # 线程安全 GRBL 串口通信 + mock:grbl 仿真
-│  └─ web_app.py                    # FastAPI Web 上位机服务与前端工作台
-├─ scripts/                         # 字库迁移、示例 PDF 与泰勒公式测试生成脚本
-├─ samples/                         # 内置示例 PDF 与公式测试样例
-├─ fonts_tfont/                     # 374 套单线手写 .tfont 字库
-├─ fonts_fallback/                  # 默认符号兜底字库
-└─ tests/                           # 全链路自动化测试（171 项）
-```
-
----
-
-## 自动化测试
+**双击 `启动工作台.bat`**，或者：
 
 ```powershell
-.venv\Scripts\python.exe -m pytest -q
+.venv\Scripts\python.exe run_web.py            # 默认 http://127.0.0.1:8000
+.venv\Scripts\python.exe run_web.py --port 8080 --reload
+```
+
+浏览器会自动打开；没打开就手动访问 <http://127.0.0.1:8000>。
+
+### 3️⃣ 跑第一张（不想准备文件就点"加载内置示例 PDF"）
+
+1. **上传** PDF / DOCX（或点示例）
+2. **选字库**（搜索关键字，如"如果梦"）
+3. **调参数**：字号、行距、字距、抖动、页边距
+4. 点 **生成并仿真预览**
+5. 右侧看纸面成稿图 → 切"交互式书写回放"看笔顺
+6. 接机器：设备台选串口 → 连接 → 点动对零 → 发送当前页
+
+> 没有机器？串口里选 **`mock:grbl`**，一样能完整演练。
+
+---
+
+<a id="web"></a>
+## 🖥️ Web 工作台导览
+
+顶部两枚按钮切换 **转换** / **设备**：
+
+### 转换台
+- **左栏**：模式（PDF/DOCX ↔ 手动输入文字，整段互斥）、文档、字库、参数、过滤、输出
+- **右栏**：预览与信息（页面标签 / 视图切换 / 缩放条 / 元素工具）
+- 🖱️ **滚轮缩放**、**左键拖动** 画布、**双击空白**复位
+- 📐 右上角"折叠"可收起整个预览栏，专心调参数
+- 🟦 进度提示是右上角小浮层，完成后自动消失
+
+### 设备台
+| 列 | 内容 |
+|---|---|
+| ① 串口 + 点动 | 端口、波特率、XY/Z 点动、抬落笔、对零 |
+| ② 机器设置 | 原点角、参照基准、轴映射、速度预设 |
+| ③ 发送控制 | 发送当前页 / 全部、暂停继续急停、命令输入、日志 |
+| ④ 实时进度 | 笔尖位置、已写行数、实时倍率 |
+
+- 🌗 右上角太阳/月亮切换主题
+- 📊 底部状态栏：连接状态、点位数、速度、当前作业
+
+---
+
+<a id="cli"></a>
+## ⌨️ CLI 速查
+
+```powershell
+.venv\Scripts\python.exe cli.py <命令> [参数]
+```
+
+| 命令 | 作用 | 例子 |
+|---|---|---|
+| `convert` | PDF/DOCX → SVG / G-code / 预览 | `cli.py convert 报告.pdf -o out --font 如果梦` |
+| `preview` | G-code → 纸面 / 叠合 / 刀路 / HTML | `cli.py preview out --page 1` |
+| `text` | 手动文字 → 手写 G-code | `cli.py text --text "你好" --out out` |
+| `calibrate` | 生成 60×60mm Z 轴校准卡 | `cli.py calibrate -o out` |
+| `fonts` | 列推荐字库 | `cli.py fonts --search 梦` |
+| `ports` | 列串口（含 `mock:grbl`） | `cli.py ports` |
+| `send` | 发送 .gcode / 页面目录 | `cli.py send out --port COM3 --yes` |
+
+常用开关：`--direct-print`（原样直打）、`--backend builtin`（DOCX 纯 Python 渲染）、`--mock-delay 0.01`（仿真加速）。
+
+---
+
+<a id="docx"></a>
+## 📄 Word（`.docx`）支持
+
+上传 `.docx` 会自动转成 A4 PDF，再走同一条流程。转换后端按顺序尝试：
+
+1. **LibreOffice**（检测到 `soffice` 即用，跨平台）
+2. **Word / WPS COM**（Windows，超时保护、自动关闭）
+3. **内置纯 Python 渲染器**（零外部依赖，任何机器可用）
+
+强制只走内置：设置环境变量 `HYBRID_DOCX_BACKEND=builtin`。
+旧版 `.doc` 请先在 Word/WPS 里另存为 `.docx` 或 `.pdf`。
+
+---
+
+<a id="hardware"></a>
+## 🖨️ 硬件与连接
+
+- **控制器**：GRBL（USB 串口，CH340 / CP210x / FTDI 自动置顶）
+- **发送前**：默认 `G92 X0 Y0 Z0` 把当前位置设为原点（可在设备台关掉）
+- **坐标映射**：四角原点 + 页面/字边界参照 + `flip_x` / `flip_y` / `swap_xy`，改完点动与 G-code 同步生效
+- **安全**：暂停 / 继续 / 急停随时可用；多页换纸会停住等你确认
+- **无硬件**：选 `mock:grbl`，按行等 `ok` 回执，行为与真机一致
+
+---
+
+<a id="faq"></a>
+## ❓ 常见问题
+
+<details>
+<summary><b>生成很慢 / 一直转圈？</b></summary>
+
+首次会加载字库和 PDF 渲染，3 页通常几秒到十几秒；公式密集页会更久。看右上角浮层的阶段文字判断卡在哪一步。
+</details>
+
+<details>
+<summary><b>字库列表是空的？</b></summary>
+
+确认 `fonts_tfont/` 目录存在且含 `.tfont` 文件；在"② 字库"里清空搜索词或点"推荐"。
+</details>
+
+<details>
+<summary><b>串口里没有我的设备？</b></summary>
+
+先关掉占用串口的其他软件（串口助手、Arduino IDE），再点刷新；驱动装好前设备不会出现。实在没有就先用 `mock:grbl`。
+</details>
+
+<details>
+<summary><b>写出来位置偏 / 镜像了？</b></summary>
+
+到设备台检查"原点角、参照基准、flip_x / flip_y / swap_xy"；点动方向也要与之一致。改完先空跑一页。
+</details>
+
+<details>
+<summary><b>想保留原文字体，不换手写体？</b></summary>
+
+用 **原样直打**：Web 顶栏按钮，或 CLI `--direct-print`，或配置 `handwriting.direct_print: true`。
+</details>
+
+<details>
+<summary><b>能不用浏览器吗？</b></summary>
+
+可以，全部能力都有 CLI（见上表）；Web 只是更好用的壳。
+</details>
+
+---
+
+<a id="dev"></a>
+## 🧪 开发与测试
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q          # 全量
+.venv\Scripts\python.exe -m pytest tests/test_m2_pipeline.py -q
+```
+
+- 入口：`src/web_app.py`（FastAPI + 单页前端）、`run_web.py`（启动器）、`cli.py`（命令行）
+- 配置：`config/pipeline_config.yaml`、`config/machine_profile.yaml`（设备台保存的机器档案）
+- 输出：`output/<作业名>/`（SVG、`page_XX.gcode`、预览 PNG、回放 HTML）
+- 仓库根的 `python3.cmd` 是给 cmd 环境准备的 `python3` 转发，测试命令可直接用
+
+---
+
+<a id="tree"></a>
+## 📁 目录结构
+
+```
+Hybrid-PDF-printer/
+├─ run_web.py            # Web 工作台启动器
+├─ cli.py                # 命令行入口
+├─ src/                  # 转换、字库、G-code、设备、Web
+├─ fonts_tfont/          # .tfont 单线手写字库
+├─ fonts_fallback/       # 缺字符号兜底
+├─ samples/              # 示例 PDF
+├─ config/               # 流水线与机器配置
+├─ tests/                # pytest 用例
+├─ output/               # 生成结果（可清理）
+├─ vendor/CNCDraw/       # 依赖的 CNC 绘图库
+└─ 启动工作台.bat        # 双击启动
 ```
 
 ---
 
-## 真机安全提示
+<a id="license"></a>
+## 🙏 致谢与许可
 
-1. 首次连接真实 GRBL 写字机前，建议先用 `mock:grbl` 演练点动、巡边与发送流程，并关闭其他占用串口的软件。
-2. 修改 `flip_x` / `flip_y` / `swap_xy` 后，请先用小步长点动（`1 mm`）确认运动方向，再点击「抬笔走框巡边」核对落笔边界。
-3. 如遇异常，请立刻点击 Web 界面 **「■ 急停 (E-Stop)」** 或在 CLI 按 `Ctrl+C`，程序将下发 GRBL Soft Reset (`0x18`)、解锁并安全抬笔。
+- 字库来自社区作者，版权归各字库作者所有；请勿二次售卖字库。
+- 依赖：[PyMuPDF](https://pymupdf.readthedocs.io/)、[FastAPI](https://fastapi.tiangolo.com/)、[CNCDraw](https://github.com/jiangmuran/CNCDraw) 等。
+- 本仓库暂未附带 `LICENSE` 文件；商用或再分发前请先联系维护者。
+
+---
+
+<p align="center"><sub>Made for pen plotters · 让机器替你写字 ✍️</sub></p>

@@ -5555,6 +5555,47 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 .step label.f{font-size:13px!important;font-weight:600;color:var(--color-text-2);margin:12px 0 6px}
 .step label.f b{font-size:12px!important}
 
+
+/* 第 22 轮：预览等比缩放（取消 100% 宽度夹取）+ 左键拖动 */
+.viewbox .paper-stage{max-width:none!important;max-height:none!important}
+.viewbox.panning,.viewbox.panning *{cursor:grabbing!important;user-select:none}
+.viewbox:has(.paper-stage) .paper-stage{cursor:grab}
+.viewbox.panning .paper-stage{cursor:grabbing}
+/* 第 22 轮：转换/解析进度改为右上浮层，完成后自动收起 */
+.convert-progress.main{position:fixed!important;right:20px;top:68px;width:min(340px,46vw);margin:0!important;
+  border:1px solid var(--color-line)!important;border-radius:10px!important;background:var(--color-surface)!important;
+  box-shadow:0 10px 28px -12px rgba(15,23,42,.35)!important;z-index:900;
+  transition:opacity .2s ease,transform .2s ease,visibility .2s ease}
+.convert-progress.main.on.done-hide{opacity:0;transform:translateY(-8px);pointer-events:none;visibility:hidden}
+@media (prefers-reduced-motion:reduce){.convert-progress.main{transition:none}}
+
+
+/* 第 23 轮：预览与信息并入右侧结果栏；侧栏可折叠；回放 iframe 撑满 */
+@media (min-width:1081px){
+  #results{display:flex!important;flex-direction:column;height:calc(100vh - 76px);min-height:0;align-items:stretch}
+  #results > .acc-head.static{position:static!important;top:auto!important;flex:0 0 auto;margin:0;border-bottom:1px solid var(--color-line)}
+  #results .side-rail{flex:0 0 auto;height:auto!important;max-height:min(300px,38vh)!important;min-height:0;overflow:auto;display:flex;flex-direction:column;background:var(--color-surface);border-bottom:1px solid var(--color-line)}
+  #results #content{flex:1 1 auto;min-height:0}
+  #results .viewbox{flex:1 1 auto;min-height:0}
+  #results .empty,#results .loading{flex:1 1 auto}
+}
+#results .side-rail .scalebar{border-top:1px dashed var(--color-line)}
+#previewCollapse{margin-left:auto;align-self:center}
+.workspace.preview-collapsed{grid-template-columns:minmax(0,1fr)!important}
+#results.collapsed{display:none!important}
+#previewRestore{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:905;display:none;
+  border-radius:10px 0 0 10px;padding:0 10px;height:44px;box-shadow:0 6px 18px -10px rgba(15,23,42,.45)}
+#previewRestore.on{display:inline-flex}
+#results.view-html{height:calc(100vh - 76px)!important}
+#results.view-html #viewbox{overflow:hidden!important}
+#results.view-html #viewbox iframe{width:100%;height:100%;display:block}
+
+  /* 第 24 轮：去掉预览栏底部多余横线；空占位块不显示不占位 */
+  #results .side-rail{border-bottom:0!important}
+  #results .side-rail .scalebar{border-top:0!important}
+  #results .side-rail #statgrid:empty,
+  #results .side-rail #pageActions:empty,
+  #results .side-rail #elemBatchBar:empty{display:none!important}
 </style>
 </head>
 <body>
@@ -9875,35 +9916,48 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 })();
 </script>
 <script>
-/* VIEW-ZOOM：预览视图缩放（只影响显示，不改 contentScalePct 的整页内容缩放，也不重算 G-code） */
+/* VIEW-ZOOM：预览等比适应容器，滚轮缩放，左键拖动（只改显示，不动 G-code） */
 (function(){
   var box = document.getElementById('viewbox');
   if(!box) return;
   var z = 1, MIN = 0.25, MAX = 6;
   var pctEl = document.getElementById('vzoomPct');
   function stage(){ return box.querySelector('.paper-stage'); }
+  function fit(st){
+    var w = parseFloat(st.style.width) || st.offsetWidth || 1;
+    var h = parseFloat(st.style.height) || st.offsetHeight || 1;
+    var vw = box.clientWidth - 36, vh = box.clientHeight - 36;
+    if(vw <= 0 || vh <= 0) return 1;
+    return Math.min(1, vw / w, vh / h);
+  }
   function sync(){ if(pctEl) pctEl.textContent = Math.round(z*100) + '%'; }
+  function paint(){
+    var st = stage(); if(!st) return 1;
+    var f = fit(st);
+    st.style.zoom = (f * z);
+    box.classList.toggle('zoomed', f * z > 1.001);
+    return f;
+  }
   function apply(nz, ax, ay){
     nz = Math.min(MAX, Math.max(MIN, nz));
-    var st = stage();
-    if(!st || Math.abs(nz - z) < 0.002){ return; }
+    if(Math.abs(nz - z) < 0.002){ return; }
     var r = nz / z;
     var cx = (ax == null) ? box.clientWidth / 2 : ax;
     var cy = (ay == null) ? box.clientHeight / 2 : ay;
     var sx = box.scrollLeft + cx, sy = box.scrollTop + cy;
     z = nz;
-    st.style.zoom = z;
-    box.classList.toggle('zoomed', z > 1.001);
+    paint();
     requestAnimationFrame(function(){
       box.scrollLeft = sx * r - cx;
       box.scrollTop  = sy * r - cy;
     });
     sync();
   }
-  function reset(){ z = 1; var st = stage(); if(st) st.style.zoom = 1; box.classList.remove('zoomed'); box.scrollLeft = 0; box.scrollTop = 0; sync(); }
+  function reset(){ z = 1; paint(); box.scrollLeft = 0; box.scrollTop = 0; sync(); }
   box.addEventListener('wheel', function(ev){
     if(!stage()) return;
-    if(ev.target && ev.target.tagName === 'IFRAME') return;
+    /* iframe（交互回放）里普通滚轮留给页面滚动，Ctrl+滚轮才缩放 */
+    if(ev.target && ev.target.tagName === 'IFRAME' && !ev.ctrlKey) return;
     ev.preventDefault();
     var rect = box.getBoundingClientRect();
     var step = ev.deltaY < 0 ? 1.12 : 1/1.12;
@@ -9911,13 +9965,116 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     apply(z * step, ev.clientX - rect.left, ev.clientY - rect.top);
   }, {passive:false});
   box.addEventListener('dblclick', function(ev){ if(ev.target && ev.target.closest('.paper-stage')) return; reset(); });
-  /* 切换页面/视图后（#viewbox 重新渲染）重新套用缩放 */
-  new MutationObserver(function(){
+
+  /* 左键拖动：避开元素框选/背景拖动/取点等编辑态 */
+  var pan = null;
+  function editing(st){
+    return st.classList.contains('elem-pick') || st.classList.contains('bg-drag') ||
+           st.classList.contains('drag-ready') || st.classList.contains('pick-ready');
+  }
+  function blocked(t){
+    return !!(t && t.closest && t.closest('.elem-box,.elem-handle,.elem-hide-btn,.elem-overlay,.bg-handle,.bg-box'));
+  }
+  box.addEventListener('pointerdown', function(ev){
+    if(ev.button !== 0) return;
     var st = stage(); if(!st) return;
-    if(Math.abs(parseFloat(st.style.zoom || '1') - z) > 0.002){ st.style.zoom = z; box.classList.toggle('zoomed', z > 1.001); }
-  }).observe(box, {childList:true});
+    if(editing(st) || blocked(ev.target)) return;
+    pan = {x:ev.clientX, y:ev.clientY, l:box.scrollLeft, t:box.scrollTop};
+    box.classList.add('panning');
+    try{ if(ev.pointerId != null) box.setPointerCapture(ev.pointerId); }catch(e){}
+    ev.preventDefault();
+  });
+  box.addEventListener('pointermove', function(ev){
+    if(!pan) return;
+    box.scrollLeft = pan.l - (ev.clientX - pan.x);
+    box.scrollTop  = pan.t - (ev.clientY - pan.y);
+  });
+  function endPan(){ pan = null; box.classList.remove('panning'); }
+  box.addEventListener('pointerup', endPan);
+  box.addEventListener('pointercancel', endPan);
+  window.addEventListener('resize', paint);
+
+  /* 切换页面/视图后（#viewbox 重新渲染）重新套用 */
+  new MutationObserver(function(){ paint(); }).observe(box, {childList:true});
   window.__viewZoom = {get: function(){return z;}, set: apply, reset: reset};
   sync();
+})();
+</script>
+<script>
+/* 进度浮层：到 100% 后 2.6 秒自动收起；新一轮开始时恢复显示 */
+(function(){
+  var el = document.getElementById('cpMain');
+  var pct = document.getElementById('cpMainPct');
+  if(!el || !pct) return;
+  var timer = null;
+  function value(){ return parseFloat((pct.textContent || '0').replace('%','')) || 0; }
+  function hide(){ if(!el.classList.contains('done-hide')) el.classList.add('done-hide'); }
+  function show(){ if(el.classList.contains('done-hide')) el.classList.remove('done-hide'); }
+  function refresh(){
+    if(!el.classList.contains('on')){
+      show();
+      if(timer){ clearTimeout(timer); timer = null; }
+      return;
+    }
+    if(value() >= 99.95){
+      if(!timer) timer = setTimeout(function(){ timer = null; hide(); }, 2600);
+    } else {
+      if(timer){ clearTimeout(timer); timer = null; }
+      show();
+    }
+  }
+  new MutationObserver(refresh).observe(pct, {childList:true, characterData:true, subtree:true});
+  new MutationObserver(refresh).observe(el, {attributes:true, attributeFilter:['class']});
+  refresh();
+})();
+</script>
+
+<script>
+/* 第 23 轮：预览区整体挪到右侧结果栏，可折叠；回放 iframe 撑满 */
+(function(){
+  var res = document.getElementById('results');
+  var rail = document.getElementById('sideRail');
+  var head = document.getElementById('accPreviewHead');
+  var ws = document.querySelector('.workspace');
+  if(!res) return;
+  if(rail && head && rail.parentNode !== res){
+    res.insertBefore(rail, res.firstChild);
+    res.insertBefore(head, rail);
+  }
+  var btn = document.createElement('button');
+  btn.id = 'previewCollapse'; btn.type = 'button'; btn.className = 'btn ghost small';
+  btn.textContent = '⤡ 折叠';
+  if(head) head.appendChild(btn);
+  var restore = document.createElement('button');
+  restore.id = 'previewRestore'; restore.type = 'button'; restore.className = 'btn ghost';
+  restore.textContent = '⤢ 预览';
+  document.body.appendChild(restore);
+  function setCollapsed(v){
+    if(ws) ws.classList.toggle('preview-collapsed', v);
+    res.classList.toggle('collapsed', v);
+    restore.classList.toggle('on', v);
+    btn.textContent = v ? '⤢ 展开' : '⤡ 折叠';
+    btn.setAttribute('aria-expanded', String(!v));
+    try{ localStorage.setItem('hybridPreviewCollapsed', v ? '1' : '0'); }catch(e){}
+  }
+  btn.addEventListener('click', function(){ setCollapsed(!res.classList.contains('collapsed')); });
+  restore.addEventListener('click', function(){ setCollapsed(false); });
+  var init = false;
+  try{ init = localStorage.getItem('hybridPreviewCollapsed') === '1'; }catch(e){}
+  setCollapsed(init);
+
+  /* 回放视图：给结果栏加 view-html，让 iframe 占满 */
+  var tabs = document.getElementById('viewTabs');
+  function syncHtml(){
+    if(!tabs) return;
+    var act = tabs.querySelector('.viewtab.active');
+    res.classList.toggle('view-html', !!act && act.getAttribute('data-view') === 'html');
+  }
+  if(tabs){
+    tabs.addEventListener('click', function(){ setTimeout(syncHtml, 30); });
+    new MutationObserver(syncHtml).observe(tabs, {subtree:true, attributes:true, attributeFilter:['class']});
+  }
+  syncHtml();
 })();
 </script>
 
