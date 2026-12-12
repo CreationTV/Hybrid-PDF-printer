@@ -5541,6 +5541,20 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 .acc-head{top:52px!important}
 .panel.results{top:64px!important;max-height:calc(100vh - 76px)}
 
+/* ===== 第 21 轮：父级标题常驻；「预览与信息」去掉多余分隔线；参数标签加大并配 emoji、组间加线 ===== */
+.acc-head.static{cursor:default;background:transparent}
+.acc-head.static:hover{background:transparent}
+.acc-head.static::before{display:none}
+.acc-head.static{border-bottom:0!important;box-shadow:none!important}
+#pagebar{border-bottom:0!important}
+.viewtabs{border-bottom:0!important}
+.scalebar{border-bottom:0!important}
+.form-body #sideRail{border:0!important}
+.step + .step{border-top:1px solid var(--color-line)!important;padding-top:12px;margin-top:6px}
+.step > .grid2 + .grid2{border-top:1px dashed var(--color-line);padding-top:8px;margin-top:2px}
+.step label.f{font-size:13px!important;font-weight:600;color:var(--color-text-2);margin:12px 0 6px}
+.step label.f b{font-size:12px!important}
+
 </style>
 </head>
 <body>
@@ -5602,7 +5616,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
           </div>
           <div class="grid2" style="margin-top:9px">
             <div>
-              <label class="f" for="pageOrigin">原点位置（四角）</label>
+              <label class="f" for="pageOrigin">📍 原点位置（四角）</label>
               <select id="pageOrigin">
                 <option value="top_left" selected>左上角 (top_left)</option>
                 <option value="top_right">右上角 (top_right)</option>
@@ -5611,7 +5625,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
               </select>
             </div>
             <div>
-              <label class="f" for="originReference">原点参照基准</label>
+              <label class="f" for="originReference">🎯 原点参照基准</label>
               <select id="originReference">
                 <option value="page" selected>页面边界四角 (page)</option>
                 <option value="ink_bounds">字边界四角 (ink_bounds)</option>
@@ -5642,7 +5656,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       <button class="modetab active" data-mode="pdf" type="button">PDF / DOCX 混合转换</button>
       <button class="modetab" data-mode="text" type="button">手动输入文字</button>
     </div>
-    <button class="acc-head on" id="accConvertHead" type="button" aria-expanded="true"><span class="acc-t">转换设置</span><span class="acc-sub">文档 · 字库 · 参数 · 过滤 · 输出</span></button>
+    <div class="acc-head static" id="accConvertHead"><span class="acc-t">转换设置</span><span class="acc-sub">文档 · 字库 · 参数 · 过滤 · 输出</span></div>
     <div class="step active" id="step1" role="tabpanel">
 
     <div id="pdfSourceBlock">
@@ -5670,42 +5684,42 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       </div>
       <div class="hint" id="textStats">0 字 · 0 行</div>
       <div class="grid2">
-        <div><label class="f">字号 (mm)</label><input type="number" id="fontSize" value="5.5" step="0.1" min="1"></div>
-        <div><label class="f">行距倍率</label><input type="number" id="lineSpacing" value="1.6" step="0.05" min="0.8"></div>
+        <div><label class="f">🔠 字号 (mm)</label><input type="number" id="fontSize" value="5.5" step="0.1" min="1"></div>
+        <div><label class="f">↕️ 行距倍率</label><input type="number" id="lineSpacing" value="1.6" step="0.05" min="0.8"></div>
       </div>
       <div class="grid2">
-        <div><label class="f">对齐方式</label>
+        <div><label class="f">↔️ 对齐方式</label>
           <select id="align"><option value="left" selected>左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select>
         </div>
-        <div><label class="f">纸张</label>
+        <div><label class="f">📄 纸张</label>
           <select id="paperSize"><option value="210x297" selected>A4 210×297</option><option value="148x210">A5 148×210</option><option value="216x279">Letter 216×279</option></select>
         </div>
       </div>
       <div class="grid2">
-        <div><label class="f">左边距 (mm)</label><input type="number" id="marginLeft" value="15" step="1" min="0"></div>
-        <div><label class="f">右边距 (mm)</label><input type="number" id="marginRight" value="15" step="1" min="0"></div>
-        <div><label class="f">上边距 (mm)</label><input type="number" id="marginTop" value="15" step="1" min="0"></div>
-        <div><label class="f">下边距 (mm)</label><input type="number" id="marginBottom" value="15" step="1" min="0"></div>
+        <div><label class="f">📏 左边距 (mm)</label><input type="number" id="marginLeft" value="15" step="1" min="0"></div>
+        <div><label class="f">📏 右边距 (mm)</label><input type="number" id="marginRight" value="15" step="1" min="0"></div>
+        <div><label class="f">📏 上边距 (mm)</label><input type="number" id="marginTop" value="15" step="1" min="0"></div>
+        <div><label class="f">📏 下边距 (mm)</label><input type="number" id="marginBottom" value="15" step="1" min="0"></div>
       </div>
       <label class="chk" style="margin-top:9px"><input type="checkbox" id="drawRuledLines"> 绘制横格线</label>
     </div>
     <div class="step" id="step2" role="tabpanel">
     <h2 class="sec"><span class="step">2</span>手写字库</h2>
-    <label class="f">搜索字库</label>
+    <label class="f">🔍 搜索字库</label>
     <input type="text" id="fontSearch" placeholder="输入关键词筛选，例如 如果梦 / 真迹 / xiongzai">
-    <label class="f">选择字库（默认推荐第 1 名）</label>
+    <label class="f">✒️ 选择字库（默认推荐第 1 名）</label>
     <select id="fontSelect"></select>
     <div class="fontinfo" id="fontInfo">正在读取字库清单…</div>
 
     </div>
     <div class="step" id="step3" role="tabpanel">
     <h2 class="sec"><span class="step">3</span>书写参数</h2>
-    <label class="f">手写自然抖动 <b id="jitterVal">0.35</b></label>
+    <label class="f">〰️ 手写自然抖动 <b id="jitterVal">0.35</b></label>
     <input type="range" id="jitter" min="0" max="1" step="0.01" value="0.35">
-    <label class="f">字距倍率 <b id="charSpacingVal">1.15</b></label>
+    <label class="f">↔️ 字距倍率 <b id="charSpacingVal">1.15</b></label>
     <input type="range" id="charSpacing" min="0.80" max="1.60" step="0.01" value="1.15">
     <div class="hint">放宽汉字间距；若超过行宽会自动回调，绝不压出表格 / 流程图框。</div>
-    <label class="f">汉字最小步进（em 比例） <b id="cjkMinVal">0.85</b></label>
+    <label class="f">🀄 汉字最小步进（em 比例） <b id="cjkMinVal">0.85</b></label>
     <input type="range" id="cjkMin" min="0.50" max="1.20" step="0.01" value="0.85">
 
     </div>
@@ -5716,7 +5730,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       <div class="switch"><span>去除浅底纹</span><label class="toggle"><input type="checkbox" id="removeLight" checked><span></span></label></div>
       <div class="switch"><span>去除页脚</span><label class="toggle"><input type="checkbox" id="removeFooter" checked><span></span></label></div>
       <div class="switch"><span>移除留白占位符</span><label class="toggle"><input type="checkbox" id="removePlaceholders"><span></span></label></div>
-      <label class="f">页码范围（留空 = 全部）</label>
+      <label class="f">📑 页码范围（留空 = 全部）</label>
       <input type="text" id="pages" placeholder="例如 1,2 或 1-3">
 
       <h2 class="sec passive">✍ 手动补字 / 填空标注</h2>
@@ -5734,12 +5748,12 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     <div class="step" id="step5" role="tabpanel">
     <h2 class="sec"><span class="step">4</span>GRBL Z 轴与速度参数</h2>
     <div class="grid2">
-      <div><label class="f">z_up (mm)</label><input type="number" id="zUp" value="0" step="0.1"></div>
-      <div><label class="f">z_down (mm)</label><input type="number" id="zDown" value="2" step="0.1"></div>
-      <div><label class="f">z_speed (mm/min)</label><input type="number" id="zSpeed" value="5000" step="100"></div>
-      <div><label class="f">feed_rate (mm/min)</label><input type="number" id="feedRate" value="3000" step="100"></div>
-      <div><label class="f">rapid_rate (mm/min)</label><input type="number" id="rapidRate" value="6000" step="100"></div>
-      <div><label class="f">dwell_down (s)</label><input type="number" id="dwellDown" value="0.06" step="0.01"></div>
+      <div><label class="f">🖊️ z_up (mm)</label><input type="number" id="zUp" value="0" step="0.1"></div>
+      <div><label class="f">⬇️ z_down (mm)</label><input type="number" id="zDown" value="2" step="0.1"></div>
+      <div><label class="f">⚡ z_speed (mm/min)</label><input type="number" id="zSpeed" value="5000" step="100"></div>
+      <div><label class="f">🏃 feed_rate (mm/min)</label><input type="number" id="feedRate" value="3000" step="100"></div>
+      <div><label class="f">🚀 rapid_rate (mm/min)</label><input type="number" id="rapidRate" value="6000" step="100"></div>
+      <div><label class="f">⏱️ dwell_down (s)</label><input type="number" id="dwellDown" value="0.06" step="0.01"></div>
     </div>
     <div class="presetbar" id="leftSpeedPresets">
       <span class="presetlabel">一键速度预设：</span>
@@ -5819,7 +5833,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     <button class="btn ghost big" id="calibrate" type="button" style="margin-top:9px">生成 Z 轴校准卡</button>
     <div class="hint">转换在本地完成，不会上传到任何服务器；3 页通常需要数秒。</div>
     </div>
-    <button class="acc-head on" id="accPreviewHead" type="button" aria-expanded="true"><span class="acc-t">预览与信息</span><span class="acc-sub">页面 · 视图 · 缩放 · 统计</span></button>
+    <div class="acc-head static" id="accPreviewHead"><span class="acc-t">预览与信息</span><span class="acc-sub">页面 · 视图 · 缩放 · 统计</span></div>
     <div class="side-rail" id="sideRail">
         <div class="pagebar">
           <div class="tabs" id="pageTabs"></div>
@@ -5919,16 +5933,16 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     <div class="devgrid">
       <div class="devcol">
         <h3>串口连接</h3>
-        <label class="f" title="USB / CH340 自动置顶；mock:grbl 为无硬件仿真">串口设备</label>
+        <label class="f" title="USB / CH340 自动置顶；mock:grbl 为无硬件仿真">🔌 串口设备</label>
         <div class="row">
           <select id="devPort"></select>
           <button class="btn ghost" id="devRefresh" type="button" title="刷新串口列表">⟳ 刷新</button>
         </div>
         <div class="grid2">
-          <div><label class="f">波特率</label>
+          <div><label class="f">🔢 波特率</label>
             <select id="devBaud"><option>115200</option><option>250000</option><option>57600</option><option>9600</option></select>
           </div>
-          <div><label class="f">仿真行延时 (s)</label>
+          <div><label class="f">⏳ 仿真行延时 (s)</label>
             <input type="number" id="devMockDelay" value="0.002" step="0.001" min="0" max="1">
           </div>
         </div>
@@ -5940,10 +5954,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 
         <h3>点动对零</h3>
         <div class="grid2">
-          <div><label class="f">XY 步长 (mm)</label>
+          <div><label class="f">↔️ XY 步长 (mm)</label>
             <select id="devStepXY"><option>0.5</option><option selected>1</option><option>5</option><option>10</option><option>25</option></select>
           </div>
-          <div><label class="f">Z 步长 (mm)</label>
+          <div><label class="f">⬆️ Z 步长 (mm)</label>
             <select id="devStepZ"><option>0.2</option><option selected>0.5</option><option>1</option><option>2</option></select>
           </div>
         </div>
@@ -6000,7 +6014,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
         <div class="hint">急停会写入 GRBL Soft Reset (0x18)，随后自动 $X 解锁并抬笔。换纸后请确认纸张已固定再继续。</div>
         <h3>串口收发日志</h3>
         <div class="devlog" id="devLog"><div class="ln">尚未连接。</div></div>
-        <label class="f">手动发送单行 G-code</label>
+        <label class="f">⌨️ 手动发送单行 G-code</label>
         <div class="row">
           <input type="text" id="devCommand" placeholder="例如 G0 Z5 / $X / ?">
           <button class="btn ghost" id="devSendCmd" type="button">发送</button>
@@ -6025,11 +6039,11 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
           <div class="hint">所有速度字段都<b>不设任何上下限</b>，也不强制 rapid_rate ≥ feed_rate；
             仅要求是有限正数。点击【立即应用速度】后，下一行 G-code 立刻使用新 F 值（运行中同样生效）。</div>
           <div class="speedgrid">
-            <div><label class="f">绘制速度 feed_rate</label><input type="number" id="spFeed" value="3000" step="100" placeholder="任意正数"></div>
-            <div><label class="f">空跑速度 rapid_rate</label><input type="number" id="spRapid" value="6000" step="100" placeholder="任意正数"></div>
-            <div><label class="f">Z 轴速度 z_speed</label><input type="number" id="spZ" value="5000" step="100" placeholder="任意正数"></div>
-            <div><label class="f">点动速度 jog_speed</label><input type="number" id="spJog" value="6000" step="100" placeholder="任意正数"></div>
-            <div><label class="f">实时倍率 speed_scale</label><input type="number" id="spScale" value="1.0" step="0.1" placeholder="任意正数"></div>
+            <div><label class="f">🏃 绘制速度 feed_rate</label><input type="number" id="spFeed" value="3000" step="100" placeholder="任意正数"></div>
+            <div><label class="f">🚀 空跑速度 rapid_rate</label><input type="number" id="spRapid" value="6000" step="100" placeholder="任意正数"></div>
+            <div><label class="f">⚡ Z 轴速度 z_speed</label><input type="number" id="spZ" value="5000" step="100" placeholder="任意正数"></div>
+            <div><label class="f">🐢 点动速度 jog_speed</label><input type="number" id="spJog" value="6000" step="100" placeholder="任意正数"></div>
+            <div><label class="f">🎚️ 实时倍率 speed_scale</label><input type="number" id="spScale" value="1.0" step="0.1" placeholder="任意正数"></div>
           </div>
           <div class="presetbar" id="liveSpeedPresets">
             <span class="presetlabel">一键速度预设：</span>
@@ -9850,8 +9864,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   const rail=document.getElementById('sideRail');
   const setA=(open)=>{ if(fb) fb.classList.toggle('steps-hidden',!open); if(h1){h1.classList.toggle('on',open);h1.setAttribute('aria-expanded',open?'true':'false');} };
   const setB=(open)=>{ if(rail) rail.classList.toggle('acc-hidden',!open); if(h2){h2.classList.toggle('on',open);h2.setAttribute('aria-expanded',open?'true':'false');} };
-  if(h1) h1.addEventListener('click',()=>setA(h1.getAttribute('aria-expanded')!=='true'));
-  if(h2) h2.addEventListener('click',()=>setB(h2.getAttribute('aria-expanded')!=='true'));
+  /* 第 21 轮：两个父级标题改为常驻，不再折叠 */
   setA(true); setB(true);
   const tm=document.getElementById('textMode'), s1=document.getElementById('step1');
   if(tm&&s1) s1.insertBefore(tm, s1.firstChild);
