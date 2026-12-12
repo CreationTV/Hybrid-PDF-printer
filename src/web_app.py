@@ -5534,6 +5534,13 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 .form-body.text-mode > #stepText{display:block!important}
 .form-body.text-mode > #step1,
 .form-body.text-mode > #step4{display:none!important}
+/* ===== 第 20 轮：顶部工具栏常驻（滚动时吸顶），其余 sticky 元素顺延到工具栏下方 ===== */
+.toolbar{position:sticky!important;top:0!important;z-index:800;background:var(--color-surface);
+  box-shadow:0 1px 0 var(--color-line),0 6px 14px -12px rgba(15,23,42,.45)}
+.form-body > .modebar-top{top:52px!important}
+.acc-head{top:52px!important}
+.panel.results{top:64px!important;max-height:calc(100vh - 76px)}
+
 </style>
 </head>
 <body>
@@ -5649,8 +5656,8 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       <div class="row">
         <button class="btn ghost" id="useSample" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg>加载内置示例 PDF</button>
       </div>
-      <div class="hint">示例文件：samples/demo_mixed_report.pdf（3 页，含流程图 / 表格 / 公式 / 嵌入图）。<br>
-      上传 Word 文档（.docx）会先自动渲染成标准 A4 PDF，再走完全相同的转换流程；旧版 .doc 请先另存为 .docx。</div>
+      <div class="hint">示例文件：samples/demo_mixed_report.pdf<br>（3 页：流程图 / 表格 / 公式 / 嵌入图）<br>
+      上传 .docx 会先转成 A4 PDF，再走同一转换流程；.doc 请先另存为 .docx。</div>
     </div>
 
     </div>
