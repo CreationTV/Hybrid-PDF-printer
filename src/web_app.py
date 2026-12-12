@@ -5596,12 +5596,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   #results .side-rail #statgrid:empty,
   #results .side-rail #pageActions:empty,
   #results .side-rail #elemBatchBar:empty{display:none!important}
-  /* 第 25 轮：交互式书写回放时让回放铺满结果区（只留视图切换行） */
-  #results.view-html #accPreviewHead{display:none!important}
-  #results.view-html .side-rail{padding:4px 10px!important;gap:0!important;border:0!important;max-height:none!important;overflow:visible!important}
-  #results.view-html .side-rail > *:not(#viewTabs){display:none!important}
-  #results.view-html .side-rail #viewTabs{height:36px;margin:0}
-  #results.view-html #content{border-radius:0;grid-template-columns:minmax(0,1fr)!important;column-gap:0!important;padding:0!important}
+  /* 第 25 轮：书写回放限制在结果区内部，不接管整个工作区 */
+  #results.view-html #viewbox{overflow:hidden!important}
+  #results.view-html #viewbox iframe{width:100%!important;height:100%!important;display:block}
+  #results.view-html{max-height:calc(100vh - 76px)}
 </style>
 </head>
 <body>
