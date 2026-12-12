@@ -9767,10 +9767,17 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     if (!pad || !head) return;
     var POS_KEY = "hybrid-float-pad-pos";
     function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+    function minTop(){
+      /* 上边界不得越过顶栏（dock）：贴在工具栏下沿再留 6px。 */
+      var bar = document.querySelector(".toolbar");
+      var bottom = bar ? bar.getBoundingClientRect().bottom : 86;
+      return Math.max(8, Math.round(bottom) + 6);
+    }
     function place(x, y){
       var w = pad.offsetWidth || 196, h = pad.offsetHeight || 74;
+      var top = minTop();
       x = clamp(x, 8, Math.max(8, window.innerWidth - w - 8));
-      y = clamp(y, 8, Math.max(8, window.innerHeight - h - 8));
+      y = clamp(y, top, Math.max(top, window.innerHeight - h - 8));
       pad.style.left = x + "px";
       pad.style.top = y + "px";
       pad.style.right = "auto";
@@ -9802,6 +9809,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     }
     head.addEventListener("pointerup", endDrag);
     head.addEventListener("pointercancel", endDrag);
+    window.addEventListener("resize", function(){
+      var r = pad.getBoundingClientRect();
+      place(r.left, r.top);
+    });
     window.addEventListener("resize", function(){
       if (!pad.style.left) return;
       var r = pad.getBoundingClientRect();
