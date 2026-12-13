@@ -991,7 +991,7 @@ canvas.dragging{cursor:grabbing}
   color:#fff;padding:7px 12px;border-radius:8px;font-size:13px;font-weight:700;
   box-shadow:0 4px 12px rgba(217,45,32,.35)}
 .timeline{display:flex;align-items:center;gap:12px;padding:8px 14px}
-input[type=range]{flex:1;accent-color:var(--accent);height:22px}
+input[type=range]{flex:1;min-width:0;accent-color:var(--accent);height:22px}
 #clock{font-variant-numeric:tabular-nums;font-size:13px;color:var(--muted);min-width:140px;text-align:right}
 .live{display:flex;align-items:center;gap:10px;padding:9px 12px;font-size:13px;min-height:44px}
 .pill{background:#eef3fb;color:#1b3a6b;padding:4px 9px;border-radius:7px;white-space:nowrap;font-weight:600}
@@ -1011,10 +1011,42 @@ dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums;text-align:right}
 .sw{display:inline-block;width:22px;height:4px;border-radius:2px;vertical-align:middle;margin-right:7px}
 footer{padding:0 22px 12px;color:#7b889e;font-size:12px}
 @media(max-width:980px){
-  main{grid-template-columns:1fr;height:auto}
+  header{flex-wrap:wrap;gap:8px;padding:12px 14px}
+  header > div,.card,dd{min-width:0;overflow-wrap:anywhere}
+  .badge{white-space:normal;max-width:100%}
+  main{grid-template-columns:minmax(0,1fr);height:auto;padding:8px}
   .canvas-wrap{height:58vh}
   aside{flex-direction:row;flex-wrap:wrap}
   .card{flex:1 1 260px}
+}
+/* The workbench already supplies a page picker, title and file actions. */
+.embedded header{display:none}
+.embedded main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto;
+  padding:8px;gap:8px;height:auto;min-height:0}
+.embedded .stage{gap:6px;height:calc(100dvh - 16px);min-height:320px}
+.embedded .canvas-wrap{min-height:142px}
+.embedded aside{flex-direction:row;flex-wrap:wrap;gap:8px}
+.embedded .card{flex:1 1 260px}
+.embedded .panel{padding:5px 8px;gap:8px;border-radius:8px}
+.embedded .live{min-height:36px}
+.embedded button,.embedded select{padding:5px 9px;font-size:13px}
+@media(min-width:600px){
+  /* Leave the workbench's bottom-right writing controls clear of the seek bar. */
+  .embedded .timeline,.embedded .live{margin-right:222px}
+}
+@media(max-width:540px){
+  .controls{gap:6px;padding:6px}
+  label.chk{gap:2px;font-size:12px}
+  .timeline,.live{padding:6px;gap:6px}
+  #clock{min-width:0;font-size:12px}
+  .embedded .controls{gap:4px 8px}
+  .embedded .stage{min-height:350px}
+}
+@media(prefers-color-scheme:dark){
+  :root.embedded{--bg:#0a0f15;--panel:#151c25;--ink:#e8eef7;--line:#26303d;--muted:#aebdd1}
+  .embedded .chk,.embedded .legend,.embedded .card h2{color:var(--ink)}
+  .embedded .canvas-wrap{background:#101824}
+  .embedded .ghost,.embedded select,.embedded .pill{color:var(--ink);background:#29384c}
 }
 </style>
 </head>
@@ -1050,7 +1082,7 @@ footer{padding:0 22px 12px;color:#7b889e;font-size:12px}
       <div id="oobBanner" class="oob-banner" hidden>⚠ 存在越界轨迹，请检查 OOB 段</div>
     </div>
     <div class="panel timeline">
-      <input type="range" id="progress" min="0" max="1000" value="0" step="1">
+      <input type="range" id="progress" aria-label="书写回放进度" min="0" max="1000" value="0" step="1">
       <span id="clock">0m00.0s / 0m00.0s</span>
     </div>
     <div class="panel live">
@@ -1081,6 +1113,7 @@ footer{padding:0 22px 12px;color:#7b889e;font-size:12px}
 <script>
 (function(){
   "use strict";
+  document.documentElement.classList.toggle('embedded', window.self !== window.top);
   const DATA_B64 = "__PREVIEW_DATA__";
   const canvas = document.getElementById('cv');
   const ctx = canvas.getContext('2d');
