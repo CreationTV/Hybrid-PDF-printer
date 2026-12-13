@@ -86,10 +86,11 @@
 顶部两枚按钮切换 **转换** / **设备**：
 
 ### 转换台
-- **左栏**：模式（PDF/DOCX ↔ 手动输入文字，整段互斥）、文档、字库、参数、过滤、输出
-- **右栏**：预览与信息（页面标签 / 视图切换 / 缩放条 / 元素工具）
-- 🖱️ **滚轮缩放**、**左键拖动** 画布、**双击空白**复位
-- 📐 右上角"折叠"可收起整个预览栏，专心调参数
+- 点击 **转换设置** 旁的「文档」「字库」「参数」等按钮，直接跳到对应设置。手动输入的文字在切换模式后仍会保留。
+- 生成后，在预览区选择页码、切换视图，或直接下载当前页的 G-code、SVG 和统计 JSON。窄屏下点击「预览」可跳到结果。
+- 用滚轮或 **预览 − / +** 查看细节。点击预览百分比或双击画布空白处恢复适合窗口的大小。**输出比例** 会改变实际书写尺寸并重算 G-code。
+- 展开 **元素编辑** 可批量选择、缩放或隐藏文档元素。关闭框选后，可按住鼠标左键拖动画布。展开 **页面统计** 可查看耗时、抬笔次数和边界。
+- 点击 **折叠** 收起预览栏，点击右侧 **展开预览** 恢复。生成成功后会自动展开。
 - 🟦 进度提示是右上角小浮层，完成后自动消失
 
 ### 设备台
@@ -198,6 +199,15 @@
 ```powershell
 .venv\Scripts\python.exe -m pytest -q          # 全量
 .venv\Scripts\python.exe -m pytest tests/test_m2_pipeline.py -q
+```
+
+可选的浏览器检查需要 Node.js 和 Edge。启动本地工作台后，在另一个 PowerShell 窗口运行以下命令。检查会生成示例文件，不连接写字机。
+
+```powershell
+$uiTools = Join-Path $env:TEMP 'hybrid-ui-tools'
+npm install --prefix $uiTools --no-save playwright-core
+$env:NODE_PATH = Join-Path $uiTools 'node_modules'
+node scripts/check_web_ui.cjs http://127.0.0.1:8000/
 ```
 
 - 入口：`src/web_app.py`（FastAPI + 单页前端）、`run_web.py`（启动器）、`cli.py`（命令行）
