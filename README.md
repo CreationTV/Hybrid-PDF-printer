@@ -6,7 +6,11 @@
 >
 > 🖨️ 输入 **PDF / Word(.docx)**，输出 **单线手写体 G-code**：网页里预览、拖拽排版、串口直发一条龙。
 
+**快速跳转：** [<kbd>✨ 核心特性</kbd>](#features) [<kbd>🚀 快速开始</kbd>](#quick-start) [<kbd>🧭 界面速览</kbd>](#ui-tour) [<kbd>💻 命令行</kbd>](#cli) [<kbd>⚙️ 机器配置</kbd>](#config) [<kbd>❓ 常见问题</kbd>](#faq) [<kbd>📁 目录结构</kbd>](#structure) [<kbd>🧪 测试</kbd>](#tests) [<kbd>⚠️ 安全提示</kbd>](#safety)
+
 ---
+
+<a id="features"></a>
 
 ## 核心特性
 
@@ -53,6 +57,8 @@
 
 ---
 
+<a id="quick-start"></a>
+
 ## 快速开始
 
 ### 环境要求
@@ -82,6 +88,8 @@
 
 ---
 
+<a id="ui-tour"></a>
+
 ## 🧭 界面速览
 
 工作台只有两个页面，顶栏右侧切换：
@@ -95,6 +103,8 @@
 - 生成后可切「叠合图 / 刀路诊断 / 离线回放」，确认没有漏抬笔拖线与越界再发送。
 
 ---
+
+<a id="cli"></a>
 
 ## CLI 命令行接口
 
@@ -145,6 +155,8 @@ $env:HYBRID_DOCX_BACKEND = "builtin"   # 未装 Office 时最快且结果最稳�
 
 ---
 
+<a id="config"></a>
+
 ## ⚙️ 机器配置与坐标系约定
 
 机器默认参数保存在 [`config/machine_profile.yaml`](./config/machine_profile.yaml)（可在 Web 底部「机器设置」中点击保存写回）：
@@ -161,6 +173,8 @@ $env:HYBRID_DOCX_BACKEND = "builtin"   # 未装 Office 时最快且结果最稳�
 
 ---
 
+<a id="structure"></a>
+
 ## 📁 目录结构
 
 ```text
@@ -168,6 +182,7 @@ hybrid_pdf_plotter/
 ├─ 启动工作台.bat                    # Windows 一键启动脚本
 ├─ run_web.py                       # Web 工作台启动入口
 ├─ cli.py                           # CLI 命令行主入口
+├─ CHANGELOG.md                     # 版本与提交更新日志
 ├─ PDF生成提示词_写字机专用.txt      # 通用 A4 写字机报告/公式 PDF 生成提示词
 ├─ config/
 │  ├─ machine_profile.yaml          # 写字机 Z 轴 / 速度 / 轴向 / 原点持久化配置
@@ -191,10 +206,21 @@ hybrid_pdf_plotter/
 ├─ samples/                         # 内置示例 PDF 与公式测试样例
 ├─ fonts_tfont/                     # 374 套单线手写 .tfont 字库
 ├─ fonts_fallback/                  # 默认符号兜底字库
-└─ tests/                           # 全链路自动化测试（199 项通过 / 2 项跳过）
+└─ tests/                           # 全链路自动化测试（201 项，199 通过 / 2 跳过）
 ```
 
 ---
+
+## 更新日志
+
+完整版本与各次 GitHub 提交记录见 [CHANGELOG.md](./CHANGELOG.md)：
+
+- **v1.1（2026-12-13）**：新增 Word `.docx` 原生兼容、Web/CLI「原样直打（不换字体）」模式、公式笔画连贯化（抬笔减少 30%~42%）、前 100 常用字体 90% 网格填满拉伸、多页并行与首屏懒解析，以及 PR #1/#2 全新 Web 控制台界面。
+- **v1.0（2026-12-09）**：首个完整版本，包含 CLI 与 Web 上位机、A4 PDF 混合单线手写化、自由排版拖拽与 GRBL 串口控制。
+
+---
+
+<a id="tests"></a>
 
 ## 🧪 自动化测试
 
@@ -203,6 +229,8 @@ hybrid_pdf_plotter/
 ```
 
 ---
+
+<a id="faq"></a>
 
 ## ❓ 常见问题（FAQ）
 
@@ -225,6 +253,8 @@ A：发送时选「下一页」，换纸后把笔移到新纸起点，发送前�
 A：预览直接反解析最终 G-code，逻辑与真机一致；差异多半来自抬/落笔高度或轴向设置，先看「刀路诊断」有没有漏抬笔。
 
 ---
+
+<a id="safety"></a>
 
 ## ⚠️ 真机安全提示
 
