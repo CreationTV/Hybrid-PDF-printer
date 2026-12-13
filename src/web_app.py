@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -40,7 +41,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import fitz
 import yaml
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
@@ -2943,6 +2944,126 @@ async def api_job_pages_status(job_id: str) -> JSONResponse:
     )
 
 
+def _normalize_export_image_format(raw: str) -> Tuple[str, str]:
+    fmt = str(raw or "png").strip().lower().lstrip(".")
+    if fmt == "png":
+        return ("png", "image/png")
+    if fmt in {"jpg", "jpeg"}:
+        return ("jpg", "image/jpeg")
+    raise HTTPException(status_code=400, detail=f"仅支持 png 或 jpg 格式，收到：{raw!r}")
+
+
+def _normalize_export_view(raw: str) -> str:
+    view = str(raw or "paper").strip().lower()
+    if view not in {"paper", "overlay", "toolpath"}:
+        raise HTTPException(
+            status_code=400, detail=f"视图仅支持 paper / overlay / toolpath，收到：{raw!r}"
+        )
+    return view
+
+
+def _encode_preview_image_bytes(png_path: Path, fmt: str, quality: int = 95) -> bytes:
+    if not png_path.is_file():
+        raise HTTPException(status_code=404, detail=f"预览图不存在：{png_path.name}")
+    if fmt == "png":
+        return png_path.read_bytes()
+    q = max(50, min(100, int(quality)))
+    with Image.open(png_path) as img:
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            rgba = img.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[-1])
+            rgb = bg
+        else:
+            rgb = img.convert("RGB")
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=q, subsampling=0)
+        return buf.getvalue()
+
+
+@app.get("/api/job/{job_id}/export_image")
+async def api_job_export_image(
+    job_id: str,
+    page: int = 1,
+    format: str = "png",
+    view: str = "paper",
+    quality: int = 95,
+) -> Response:
+    """Export one rendered page preview directly as downloadable PNG or JPG."""
+
+    job = _get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在或已过期：{job_id}")
+    ext, media_type = _normalize_export_image_format(format)
+    view_name = _normalize_export_view(view)
+    page_num = int(page)
+    await _ensure_pending_job_page(job_id, job, page_num)
+    job_dir = _job_directory(job_id)
+    png_path = job_dir / f"page_{page_num:02d}_preview_{view_name}.png"
+    if not png_path.is_file() and view_name == "overlay":
+        png_path = job_dir / f"page_{page_num:02d}_preview_paper.png"
+    payload = await run_in_threadpool(_encode_preview_image_bytes, png_path, ext, int(quality))
+    filename = f"page_{page_num:02d}_{view_name}.{ext}"
+    return Response(
+        content=payload,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/api/job/{job_id}/export_images_zip")
+async def api_job_export_images_zip(
+    job_id: str,
+    format: str = "jpg",
+    view: str = "paper",
+    quality: int = 95,
+) -> Response:
+    """Export all pages of a job as PNG or JPG images bundled into a single ZIP."""
+
+    job = _get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"任务不存在或已过期：{job_id}")
+    ext, _ = _normalize_export_image_format(format)
+    view_name = _normalize_export_view(view)
+    page_numbers = sorted(
+        int(item.get("page", 0))
+        for item in (job.get("pages") or [])
+        if int(item.get("page", 0)) > 0
+    )
+    if not page_numbers:
+        raise HTTPException(status_code=404, detail=f"任务 {job_id} 中没有可导出的页面")
+    for page_num in page_numbers:
+        await _ensure_pending_job_page(job_id, job, page_num)
+    job_dir = _job_directory(job_id)
+
+    def _build_zip() -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for page_num in page_numbers:
+                png_path = job_dir / f"page_{page_num:02d}_preview_{view_name}.png"
+                if not png_path.is_file() and view_name == "overlay":
+                    png_path = job_dir / f"page_{page_num:02d}_preview_paper.png"
+                if not png_path.is_file():
+                    continue
+                img_bytes = _encode_preview_image_bytes(png_path, ext, int(quality))
+                zf.writestr(f"page_{page_num:02d}_{view_name}.{ext}", img_bytes)
+        return buf.getvalue()
+
+    zip_bytes = await run_in_threadpool(_build_zip)
+    filename = f"{job_id}_{view_name}_{ext}.zip"
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.post("/api/job/update_elements")
 async def api_job_update_elements(request: Request) -> JSONResponse:
     """Apply per-element enable/disable and individual font-size edits on one PDF page."""
@@ -5565,6 +5686,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
       原样直打（不换字体）
     </button>
+    <button class="btn ghost" id="tbRenderImage" type="button" title="无需连接写字机，直接渲染并导出手写效果 PNG / JPG 图片">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+      仅出图 PNG/JPG
+    </button>
     <span class="vsep"></span>
     <div class="seg" id="viewSeg" role="tablist" aria-label="视图切换">
       <button class="active" data-view="convert" role="tab" aria-selected="true" type="button">转换工作台</button>
@@ -6811,6 +6936,8 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       : (MODE === 'text' ? '✍ 生成手写文字并预览' : '⚙ 生成并仿真预览');
     const tbDirectBusy = $('tbDirectPrint');
     if (tbDirectBusy) tbDirectBusy.disabled = !!flag || MODE === 'text';
+    const tbImgBusy = $('tbRenderImage');
+    if (tbImgBusy) tbImgBusy.disabled = !!flag;
     if (flag) $('loading').style.display = 'none';
   }
 
@@ -6820,6 +6947,17 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 
   let LAZY_POLL_TIMER = null;
   let LAZY_ENSURING_PAGE = null;
+  let PENDING_IMAGE_EXPORT = false;
+
+  function triggerDownloadUrl(url){
+    if (!url) return;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
 
   function stopLazyPagesPoll(){
     if (LAZY_POLL_TIMER){
@@ -6977,6 +7115,17 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
             " · " + (result.axis_status || axisStatus()), "ok");
         }
         renderPage();
+        if (PENDING_IMAGE_EXPORT && CURRENT_JOB && selected.length){
+          PENDING_IMAGE_EXPORT = false;
+          const firstPageNo = selected[0].page || 1;
+          setMsg("图片渲染完成（无需连接写字机）：已开始下载第 " + firstPageNo +
+            " 页 PNG，也可在下方按钮随时导出 JPG 或整本打包。", "ok");
+          triggerDownloadUrl(
+            '/api/job/' + encodeURIComponent(CURRENT_JOB) +
+            '/export_image?page=' + encodeURIComponent(firstPageNo) +
+            '&format=png&view=paper'
+          );
+        }
         return;
       }
       if (data.status === 'error'){
@@ -7013,28 +7162,36 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     } finally {
       CONVERT_BUSY = false;
       CONVERT_TASK_ID = "";
+      PENDING_IMAGE_EXPORT = false;
       showConvertBusy(false);
       $('loading').style.display = 'none';
     }
   }
 
   async function generate(opts){
+    PENDING_IMAGE_EXPORT = !!(opts && opts.imageOnly);
     if (MODE === 'text'){
       if (opts && opts.directPrint){
+        PENDING_IMAGE_EXPORT = false;
         setMsg("“原样直打（不换字体）”只作用于 PDF / DOCX 导入：请先切回“PDF / DOCX 导入”模式。", "err");
         return;
       }
       if (!($('editorText').value || '').trim()){
+        PENDING_IMAGE_EXPORT = false;
         setMsg("请先在“手动输入文字”模式中输入要手写的内容。", "err");
         return;
       }
       return runConvert('/api/text_convert_async', textFormData(),
-        "手写文字排版任务已排队…");
+        PENDING_IMAGE_EXPORT
+          ? "正在渲染手写图片（无需连接写字机）…"
+          : "手写文字排版任务已排队…");
     }
     return runConvert('/api/convert_async', formData(opts),
-      (opts && opts.directPrint)
-        ? "原样直打任务已排队（保留文档原始字形，不替换手写字体）…"
-        : "PDF 转换任务已排队…");
+      PENDING_IMAGE_EXPORT
+        ? "正在直接渲染 PNG/JPG 手写图片（无需连接写字机）…"
+        : ((opts && opts.directPrint)
+            ? "原样直打任务已排队（保留文档原始字形，不替换手写字体）…"
+            : "PDF 转换任务已排队…"));
   }
 
   function fmtTime(sec){
@@ -7721,8 +7878,22 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     renderStats(stats);
     // download actions
     const files = page.files;
+    const exportView = (viewName === 'overlay' || viewName === 'toolpath') ? viewName : 'paper';
+    const pngUrl = CURRENT_JOB
+      ? ('/api/job/' + encodeURIComponent(CURRENT_JOB) + '/export_image?page=' + encodeURIComponent(page.page) + '&format=png&view=' + exportView)
+      : files.paper;
+    const jpgUrl = CURRENT_JOB
+      ? ('/api/job/' + encodeURIComponent(CURRENT_JOB) + '/export_image?page=' + encodeURIComponent(page.page) + '&format=jpg&view=' + exportView)
+      : files.paper;
+    const zipButtons = (CURRENT_JOB && selected.length > 1)
+      ? ("<a class='btn ghost' href='/api/job/" + encodeURIComponent(CURRENT_JOB) + "/export_images_zip?format=png&view=paper' download>📦 全部 PNG</a>" +
+         "<a class='btn ghost' href='/api/job/" + encodeURIComponent(CURRENT_JOB) + "/export_images_zip?format=jpg&view=paper' download>📦 全部 JPG</a>")
+      : "";
     $('pageActions').innerHTML =
-      "<a class='btn primary' href='" + files.html + "' target='_blank'>▶ 新窗口打开回放</a>" +
+      "<a class='btn primary' href='" + pngUrl + "' download>⬇ 下载 PNG</a>" +
+      "<a class='btn primary' href='" + jpgUrl + "' download>⬇ 下载 JPG</a>" +
+      zipButtons +
+      "<a class='btn ghost' href='" + files.html + "' target='_blank'>▶ 新窗口打开回放</a>" +
       "<a class='btn ghost' href='" + files.gcode + "' download>下载 .gcode</a>" +
       "<a class='btn ghost' href='" + files.svg + "' download>下载 .svg</a>" +
       "<a class='btn ghost' href='" + files.stats + "' download>预览统计 JSON</a>";
@@ -9047,6 +9218,15 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
         return;
       }
       generate({ directPrint: true });
+    });
+  })();
+  (function(){
+    /* 仅出图 PNG/JPG：不连接写字机，直接渲染并自动下载当前页 PNG（支持随时下载 JPG / 整本打包）。 */
+    const tbImg = $('tbRenderImage');
+    if (!tbImg) return;
+    tbImg.addEventListener('click', function(){
+      if (CONVERT_BUSY) return;
+      generate({ directPrint: false, imageOnly: true });
     });
   })();
   $('calibrate').addEventListener('click', async function(){
