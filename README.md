@@ -6,7 +6,11 @@
 >
 > 🖨️ 输入 **PDF / Word(.docx)**，输出 **单线手写体 G-code**：网页里预览、拖拽排版、串口直发一条龙。
 
+**快速跳转：** [<kbd>✨ 核心特性</kbd>](#features) [<kbd>🚀 快速开始</kbd>](#quick-start) [<kbd>🧭 界面速览</kbd>](#ui-tour) [<kbd>💻 命令行</kbd>](#cli) [<kbd>⚙️ 机器配置</kbd>](#config) [<kbd>❓ 常见问题</kbd>](#faq) [<kbd>📁 目录结构</kbd>](#structure) [<kbd>🧪 测试</kbd>](#tests) [<kbd>⚠️ 安全提示</kbd>](#safety)
+
 ---
+
+<a id="features"></a>
 
 ## 核心特性
 
@@ -53,6 +57,8 @@
 
 ---
 
+<a id="quick-start"></a>
+
 ## 快速开始
 
 ### 环境要求
@@ -82,6 +88,8 @@
 
 ---
 
+<a id="ui-tour"></a>
+
 ## 🧭 界面速览
 
 工作台只有两个页面，顶栏右侧切换：
@@ -95,6 +103,8 @@
 - 生成后可切「叠合图 / 刀路诊断 / 离线回放」，确认没有漏抬笔拖线与越界再发送。
 
 ---
+
+<a id="cli"></a>
 
 ## CLI 命令行接口
 
@@ -145,6 +155,8 @@ $env:HYBRID_DOCX_BACKEND = "builtin"   # 未装 Office 时最快且结果最稳�
 
 ---
 
+<a id="config"></a>
+
 ## ⚙️ 机器配置与坐标系约定
 
 机器默认参数保存在 [`config/machine_profile.yaml`](./config/machine_profile.yaml)（可在 Web 底部「机器设置」中点击保存写回）：
@@ -160,6 +172,8 @@ $env:HYBRID_DOCX_BACKEND = "builtin"   # 未装 Office 时最快且结果最稳�
 | `coordinate.content_scale` | 整页内容等比例缩放倍率（默认 `1.0`） |
 
 ---
+
+<a id="structure"></a>
 
 ## 📁 目录结构
 
@@ -196,6 +210,8 @@ hybrid_pdf_plotter/
 
 ---
 
+<a id="tests"></a>
+
 ## 🧪 自动化测试
 
 ```powershell
@@ -203,6 +219,8 @@ hybrid_pdf_plotter/
 ```
 
 ---
+
+<a id="faq"></a>
 
 ## ❓ 常见问题（FAQ）
 
@@ -225,6 +243,8 @@ A：发送时选「下一页」，换纸后把笔移到新纸起点，发送前�
 A：预览直接反解析最终 G-code，逻辑与真机一致；差异多半来自抬/落笔高度或轴向设置，先看「刀路诊断」有没有漏抬笔。
 
 ---
+
+<a id="safety"></a>
 
 ## ⚠️ 真机安全提示
 
