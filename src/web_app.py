@@ -4936,8 +4936,15 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .live-hud{background:#101F35;color:#DBE7FF;border:1px solid #29456E;border-radius:var(--r-1);padding:7px 11px;
   font-size:var(--fs-11);line-height:1.6;display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center}
 .live-hud b{color:#fff}
+.live-hud > span{white-space:nowrap}
+.live-hud .live-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 6px;width:100%}
+.live-row .live-dot{margin-right:8px}
 .live-hud .live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#FF3B30;
   box-shadow:0 0 0 4px rgba(255,59,48,.16);animation:livePulse 1.1s infinite}
+.live-hud.paused .live-dot{background:#F0A22E;box-shadow:0 0 0 4px rgba(240,162,46,.16);animation:none}
+.live-hud.done .live-dot{background:#18A058;box-shadow:0 0 0 4px rgba(24,160,88,.16);animation:none}
+.live-hud.error .live-dot{background:#C73A2A;box-shadow:0 0 0 4px rgba(199,58,42,.16);animation:none}
+.live-hud.idle .live-dot{background:#7F8FA8;box-shadow:0 0 0 4px rgba(127,143,168,.14);animation:none}
 @keyframes livePulse{0%,100%{opacity:1}50%{opacity:.25}}
 .live-canvas-box{position:relative;flex:1;min-height:0;background:#fff;border-radius:var(--r-1);overflow:auto;
   display:flex;justify-content:center;align-items:flex-start;padding:10px}
@@ -4946,6 +4953,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .live-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:var(--fs-11);color:#9FB6D8;padding:0 4px}
 .live-legend i{display:inline-block;width:16px;height:0;border-top:2px solid;vertical-align:middle;margin-right:5px}
 .live-msg{color:#C9D7F1;font-size:var(--fs-11);padding:9px;background:#101F35;border-radius:var(--r-1)}
+.live-msg.err{color:#FFB4AC;border:1px solid rgba(255,155,147,.32)}
 
 /* ---------- 旧模式条（左栏顶部） ---------- */
 .modebar{display:flex;gap:2px;padding:2px;background:var(--color-surface-2);border:1px solid var(--color-line);
@@ -5068,6 +5076,8 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .live-strip-head{display:flex;align-items:center;gap:8px;height:42px;flex:0 0 42px;padding:0 12px}
 .live-strip-head b{font-size:var(--fs-12);font-weight:700}
 .live-strip-msg{font-size:var(--fs-11);color:var(--color-muted)}
+.live-strip-msg.err{color:var(--color-danger)}
+.live-strip-msg.ok{color:var(--color-success)}
 .live-strip-hint{margin-left:auto;font-size:var(--fs-11);color:var(--color-faint)}
 .live-strip-head .live-dot{width:8px;height:8px;border-radius:50%;background:var(--color-line-strong);flex:0 0 auto}
 .live-strip.open .live-dot{background:var(--color-danger);box-shadow:0 0 0 3px rgba(199,58,42,.14)}
@@ -5146,10 +5156,25 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .live-col{display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .live-col > h3{flex:0 0 auto;display:flex;align-items:center;gap:6px}
 .live-col .live-strip-msg{flex:0 0 auto;font-size:var(--fs-12);color:var(--color-muted);margin:2px 0 8px}
-.live-col #liveBox{flex:1 1 auto;min-height:0;display:block;overflow:hidden}
-.live-col .live-wrap{height:100%;display:flex;flex-direction:column;min-height:0}
-.live-col .live-canvas-box{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center}
+.live-col #liveBox{flex:1 1 auto;height:auto;min-height:0;flex-direction:column;padding:0;overflow:auto}
+.live-col .live-wrap{flex:1 0 auto}
+.live-col .live-hud{row-gap:2px;font-variant-numeric:tabular-nums}
+.live-col .live-legend{gap:2px 12px;justify-content:center;color:#C9D7F1}
+.live-col .live-canvas-box{flex:1 0 260px;min-height:260px;align-items:center;overflow:hidden}
 .live-col .live-canvas-box canvas{max-height:100%;max-width:100%;width:auto;height:auto}
+/* 给右下角的悬浮书写控制条留出空间。 */
+.live-col #liveBox:not(:empty){margin-bottom:68px}
+/* 整页滚动时，控制台各列按内容增高。日志独立滚动，纸面留在可见区域。 */
+@media (max-width:1120px), (max-height:790px){
+  #devicePanel .devlog{max-height:clamp(120px,30vh,320px)}
+  .live-col{align-self:start}
+  .live-col #liveBox{flex:none}
+  .live-col .live-canvas-box{flex:0 0 clamp(200px,100dvh - 515px,520px);min-height:200px}
+}
+@media (max-width:1080px){
+  .live-col #liveBox:not(:empty){margin-bottom:100px}
+  .live-col .live-canvas-box{flex-basis:clamp(220px,100dvh - 452px,560px)}
+}
 /* 设备页第一列高度微调：串口 + 点动对零必须一屏全展示 */
 #devicePanel > .devcol:first-child h3{margin:12px 0 8px}
 #devicePanel > .devcol:first-child .grid2{gap:6px 8px}
@@ -5973,7 +5998,7 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
       </div>
 
         <div class="devcol live-col" id="liveStrip" aria-label="实时写字进度">
-          <h3><span class="live-dot" id="liveStripDot"></span>实时写字进度<span class="live-strip-hint">每 1.2 s 刷新</span></h3>
+          <h3><span class="live-dot" id="liveStripDot"></span>实时写字进度<span class="live-strip-hint" id="liveStripHint">发送后自动开始</span></h3>
           <div class="live-strip-msg" id="liveStripMsg">未开始 · 发送后自动回放</div>
           <div class="live-strip-body" id="liveBox"></div>
         </div>
@@ -6023,8 +6048,10 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
   let CONVERT_BUSY = false, CONVERT_TASK_ID = "";
   let MODE = "pdf";
   let OVERLAYS = [], ACTIVE_OVERLAY = 0, MACHINE_PROFILE = null;
-  let LIVE_JOB_ID = "", LIVE_PAGE = null, LIVE_TRACE = null, LIVE_TIMER = 0, LIVE_ON = false;
+  let LIVE_JOB_ID = "", LIVE_PAGE = null, LIVE_TRACE = null, LIVE_ON = false;
   let LIVE_FETCHING = false, LIVE_IMAGE = null, LIVE_IMAGE_URL = "";
+  let LIVE_ERROR = "", LIVE_ERRORS = 0, LIVE_EPOCH = 0, LIVE_STOPPED = false, LIVE_FOLLOW = false;
+  let LIVE_POLL_TIMER = 0, LIVE_RESIZE_OBS = null, LIVE_REDRAW_RAF = 0;
   const SPEED_PRESETS = {
     fine:     {feed: 1500, rapid: 3000},
     standard: {feed: 3000, rapid: 6000},
@@ -6689,8 +6716,26 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
     return true;
   }, false);
   window.addEventListener('resize', function(){
-    if (viewName === 'live') drawLiveTrace();
+    scheduleLiveRedraw();
   });
+  function onLiveVisibilityChange(){
+    if (!LIVE_ON) return;
+    if (isDeviceLiveVisible()){
+      // 隐藏期间暂停轮询，回来立即补一次，再按真实状态恢复。
+      stopLivePolling();
+      refreshLiveTrace().then(scheduleLivePolling);
+    } else {
+      stopLivePolling();
+      updateLiveHud();
+      updateLiveStatus();
+    }
+  }
+  const viewDeviceEl = $('viewDevice');
+  if (viewDeviceEl && window.MutationObserver){
+    new MutationObserver(onLiveVisibilityChange)
+      .observe(viewDeviceEl, {attributes: true, attributeFilter: ['hidden']});
+  }
+  document.addEventListener('visibilitychange', onLiveVisibilityChange);
   new ResizeObserver(fitPaperStage).observe($('viewbox'), {box:'border-box'});
 
   $('overlayAdd').addEventListener('click', function(){ addOverlay(); });
@@ -6882,7 +6927,6 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
       const targetIdx = parseInt(btn.dataset.page, 10);
       if (isNaN(targetIdx) || !selected[targetIdx]) return;
       pageIndex = targetIdx;
-      LIVE_JOB_ID = ""; LIVE_PAGE = null; LIVE_TRACE = null;
       if (selected[targetIdx].ready === false){
         ensurePageReady(targetIdx);
       } else {
@@ -7834,7 +7878,7 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
       BG_DRAG_MODE = false;
       BG_PICK_MODE = false;
       updateBgUI();
-      if (selected.length && (viewName === 'html' || viewName === 'live')){
+      if (selected.length && viewName === 'html'){
         viewName = 'paper';
         renderView();
       }
@@ -8629,7 +8673,7 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
     // Follow the sender while it is writing the same job (including automatic
     // page changes in a batch).  Only an explicitly different historical job
     // pins the query to job_id + page.
-    if (!LIVE_JOB_ID || LIVE_JOB_ID === currentJob) return "";
+    if (LIVE_FOLLOW || !LIVE_JOB_ID || LIVE_JOB_ID === currentJob) return "";
     let query = "?job_id=" + encodeURIComponent(LIVE_JOB_ID);
     if (LIVE_PAGE !== null && LIVE_PAGE !== undefined && LIVE_PAGE !== ""){
       query += "&page=" + encodeURIComponent(LIVE_PAGE);
@@ -8638,80 +8682,163 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
   }
 
   function setLiveOpen(open){
-    // 实时进度常驻设备页第三列，不再折叠；open=true 时把它滚进视野。
+    // 实时进度常驻设备页，打开时把它滚进视野。
     const strip = $('liveStrip');
     if (open && strip && strip.scrollIntoView) {
-      strip.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+      strip.scrollIntoView({behavior: 'smooth', block: window.matchMedia('(max-width:1080px)').matches ? 'start' : 'nearest'});
     }
-    if (!open) { LIVE_ON = false; stopLivePolling(); }
+    if (!open) {
+      LIVE_ON = false;
+      LIVE_STOPPED = true;
+      stopLivePolling();
+      if (LIVE_RESIZE_OBS){ LIVE_RESIZE_OBS.disconnect(); LIVE_RESIZE_OBS = null; }
+      updateLiveHud();
+      updateLiveStatus();
+    }
   }
 
-  function openLiveView(jobId, page){
-    LIVE_JOB_ID = jobId || "";
-    LIVE_PAGE = (page === undefined ? null : page);
-    LIVE_TRACE = null;
+  function isDeviceLiveVisible(){
+    const dev = $('viewDevice');
+    return !!(dev && !dev.hidden) && document.visibilityState !== 'hidden';
+  }
+
+  function openLiveView(jobId, page, followCurrent){
+    const nextJob = jobId || "";
+    const nextPage = (page === undefined ? null : page);
+    const nextFollow = followCurrent !== false;
+    const sameTarget = !!(LIVE_ON && LIVE_TRACE &&
+      LIVE_JOB_ID === nextJob && LIVE_PAGE === nextPage && LIVE_FOLLOW === nextFollow);
+    LIVE_JOB_ID = nextJob;
+    LIVE_PAGE = nextPage;
+    LIVE_FOLLOW = nextFollow;
     LIVE_ON = true;
+    LIVE_STOPPED = false;
+    LIVE_ERROR = "";
+    LIVE_ERRORS = 0;
+    LIVE_EPOCH += 1;
+    stopLivePolling();
+    if (!sameTarget) LIVE_TRACE = null;
     if (window.setView) window.setView("device");
-    setLiveOpen(true);
     renderLiveView();
+    setLiveOpen(true);
   }
 
-  let LIVE_POLL_TIMER = 0;
   function stopLivePolling(){
     if (LIVE_POLL_TIMER){ clearTimeout(LIVE_POLL_TIMER); LIVE_POLL_TIMER = 0; }
+  }
+
+  function liveTraceStatus(){
+    return String((LIVE_TRACE && LIVE_TRACE.status) || "");
+  }
+
+  function liveDeviceStatus(){
+    return String((DEV_STATE && DEV_STATE.status) || "");
+  }
+
+  function liveIsActive(){
+    if (!LIVE_ON) return false;
+    const trace = liveTraceStatus();
+    const dev = liveDeviceStatus();
+    if (["ERROR", "STOPPED", "DISCONNECTED"].indexOf(dev) >= 0) return false;
+    if (["ERROR", "STOPPED", "DISCONNECTED"].indexOf(trace) >= 0) return false;
+    return ["RUNNING", "PAUSED", "WAITING_PAPER"].indexOf(trace) >= 0 ||
+      ["RUNNING", "PAUSED", "WAITING_PAPER"].indexOf(dev) >= 0;
   }
 
   function scheduleLivePolling(){
     stopLivePolling();
     if (!LIVE_ON) return;
-    const running = !!(
-      (DEV_STATE && DEV_STATE.status === "RUNNING") ||
-      (LIVE_TRACE && LIVE_TRACE.status === "RUNNING")
-    );
+    // 设备页或浏览器隐藏时先停轮询；重新显示时由 MutationObserver /
+    // visibilitychange 立即补一次刷新，再按状态恢复。
+    if (!isDeviceLiveVisible()) return;
+    const dev = liveDeviceStatus();
+    if (["ERROR", "STOPPED", "DISCONNECTED"].indexOf(dev) >= 0){
+      LIVE_STOPPED = true;
+      updateLiveHud();
+      updateLiveStatus();
+      return;
+    }
+    const retry = !!LIVE_ERROR || !LIVE_TRACE;
+    if (!liveIsActive() && !retry){
+      LIVE_STOPPED = true;
+      updateLiveHud();
+      updateLiveStatus();
+      return;
+    }
+    if (LIVE_ERROR && !LIVE_TRACE && LIVE_ERRORS >= 6){
+      LIVE_STOPPED = true;
+      updateLiveHud();
+      updateLiveStatus();
+      return;
+    }
+    LIVE_STOPPED = false;
+    const fast = liveTraceStatus() === "RUNNING" || liveDeviceStatus() === "RUNNING";
+    const delay = LIVE_ERROR ? 1000 : (fast ? 250 : 600);
+    updateLiveStatus();
     LIVE_POLL_TIMER = setTimeout(async function(){
       LIVE_POLL_TIMER = 0;
+      if (!LIVE_ON || !isDeviceLiveVisible()) return;
       await refreshLiveTrace();
       scheduleLivePolling();
-    }, running ? 250 : 1000);
+    }, delay);
   }
 
   async function refreshLiveTrace(){
-    if (LIVE_FETCHING) return;
+    if (LIVE_FETCHING || !LIVE_ON) return;
+    const epoch = LIVE_EPOCH;
     LIVE_FETCHING = true;
     try {
       const data = await devApi('/api/device/live_trace' + liveQueryString());
+      if (epoch !== LIVE_EPOCH || !LIVE_ON) return;
       LIVE_TRACE = data;
-      if (viewName === 'live'){
-        drawLiveTrace();
-        updateLiveHud();
-      }
+      LIVE_ERROR = "";
+      LIVE_ERRORS = 0;
+      LIVE_STOPPED = false;
+      updateLiveHud();
+      updateLiveStatus();
+      if (isDeviceLiveVisible()) scheduleLiveRedraw();
     } catch (err) {
-      if (viewName === 'live'){
-        const msg = $('liveMsg');
-        if (msg){
-          msg.style.display = 'block';
-          msg.textContent = "实时字迹等待中：" + err.message +
-            "（发送当前页或校准卡后自动开始）";
-        }
-      }
+      if (epoch !== LIVE_EPOCH || !LIVE_ON) return;
+      LIVE_ERROR = String((err && err.message) || err || "未知错误");
+      LIVE_ERRORS += 1;
+      updateLiveHud();
+      updateLiveStatus();
     } finally {
       LIVE_FETCHING = false;
     }
   }
 
   function liveCanvasMetrics(){
-    const box = $('viewbox');
+    const box = $('liveCanvasBox');
+    if (!box) return null;
+    const style = window.getComputedStyle(box);
+    const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
+    const borderY = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+    // 设备页隐藏时容器尺寸为 0：先不画，等显示/尺寸变化后再重绘，
+    // 避免把画布压成 0 或按错误的旧尺寸拉伸。
+    const availableWidth = Math.max(0, box.clientWidth - padX - borderX - 4);
+    const availableHeight = Math.max(0, box.clientHeight - padY - borderY - 4);
+    if (availableWidth < 24 || availableHeight < 24) return null;
     const data = LIVE_TRACE;
     const widthMm = data ? Number(data.width_mm) || 210 : 210;
     const heightMm = data ? Number(data.height_mm) || 297 : 297;
-    const availableWidth = Math.max(280, (box && box.clientWidth ? box.clientWidth : 900) - 44);
-    const availableHeight = Math.max(300, Math.min(window.innerHeight * 0.72, 900));
     const scale = Math.min(availableWidth / widthMm, availableHeight / heightMm);
+    if (!isFinite(scale) || scale <= 0) return null;
     return {
       widthMm: widthMm, heightMm: heightMm, scale: scale,
-      width: Math.max(1, Math.round(widthMm * scale)),
-      height: Math.max(1, Math.round(heightMm * scale))
+      width: Math.max(1, Math.floor(widthMm * scale)),
+      height: Math.max(1, Math.floor(heightMm * scale))
     };
+  }
+
+  function scheduleLiveRedraw(){
+    if (LIVE_REDRAW_RAF) return;
+    LIVE_REDRAW_RAF = requestAnimationFrame(function(){
+      LIVE_REDRAW_RAF = 0;
+      if (LIVE_ON && isDeviceLiveVisible()) drawLiveTrace();
+    });
   }
 
   function ensureLiveImage(){
@@ -8719,7 +8846,7 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
     if (LIVE_IMAGE_URL === BG_STATE.url && LIVE_IMAGE) return;
     LIVE_IMAGE_URL = BG_STATE.url;
     const image = new Image();
-    image.onload = function(){ if (viewName === 'live') drawLiveTrace(); };
+    image.onload = function(){ scheduleLiveRedraw(); };
     image.src = BG_STATE.url;
     LIVE_IMAGE = image;
   }
@@ -8762,6 +8889,9 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
     ctx.strokeStyle = "#d61e1e";
     ctx.lineWidth = 2.2;
     ctx.stroke();
+    // Small previews identify the crosshair in the legend so the label
+    // does not cover the first strokes.
+    if (m.width < 340){ ctx.restore(); return; }
     // Label points towards the page interior, then is clamped inside the canvas.
     const label = "ORIGIN (0,0)";
     ctx.font = "bold 14px 'Microsoft YaHei', Arial, sans-serif";
@@ -8787,6 +8917,7 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
     const canvas = $('liveCanvas');
     if (!canvas) return;
     const m = liveCanvasMetrics();
+    if (!m) return;
     const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
     canvas.width = Math.round(m.width * dpr);
     canvas.height = Math.round(m.height * dpr);
@@ -8948,38 +9079,171 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
     }
   }
 
+  function liveStatusLabel(status){
+    return {
+      RUNNING: "正在书写", PAUSED: "已暂停", WAITING_PAPER: "等待换纸",
+      IDLE: "已完成", STOPPED: "已停止", ERROR: "书写异常", DISCONNECTED: "已断开"
+    }[status] || "实时写字进度";
+  }
+
+  function effectiveLiveStatus(data){
+    const trace = String((data && data.status) || "");
+    const dev = liveDeviceStatus();
+    if (trace === "IDLE" && (Number(data.progress_pct) || 0) < 99.95) return "STOPPED";
+    if (["ERROR", "STOPPED", "DISCONNECTED"].indexOf(dev) >= 0 &&
+        ["", "RUNNING", "PAUSED", "WAITING_PAPER"].indexOf(trace) >= 0){
+      return dev;
+    }
+    return trace || dev || "IDLE";
+  }
+
+  function senderPageLabel(data){
+    // 单独发送第 N 页时，队列下标始终为 0。优先显示预览中选定的页码。
+    const source = Number(data.page || data.current_page_key);
+    const total = Math.max(1, Number(data.total_pages) || 1);
+    const index = Math.max(1, (Number(data.current_page_index) || 0) + 1);
+    if (total === 1 && Number.isInteger(source) && source > 0) return "第 " + source + " 页";
+    return "第 " + index + "/" + total + " 页";
+  }
+
+  function liveSummary(data, status){
+    const page = senderPageLabel(data);
+    const pct = Math.max(0, Math.min(100, Number(data.progress_pct) || 0));
+    const line = Number(data.current_source_line) || 0;
+    const total = Number(data.total_source_lines) || 0;
+    if (status === "RUNNING"){
+      return "正在书写 · " + page + " · 行 " +
+        line + "/" + total + " · " + pct.toFixed(1) + "%";
+    }
+    if (status === "PAUSED"){
+      return "已暂停 · 行 " + line + "/" + total + " · " + pct.toFixed(1) + "%";
+    }
+    if (status === "WAITING_PAPER"){
+      return "本页完成，等待换纸 · " + page;
+    }
+    if (status === "IDLE"){
+      return "已完成 · " + page + " · 行 " + line + "/" + total + " · 100%";
+    }
+    if (status === "STOPPED"){
+      return "已停止 · 行 " + line + "/" + total + " · " + pct.toFixed(1) + "%";
+    }
+    if (status === "ERROR") return "书写异常 · 请查看设备日志";
+    if (status === "DISCONNECTED") return "串口已断开 · 最后一帧保留";
+    return page + " · 行 " +
+      line + "/" + total + " · " + pct.toFixed(1) + "%";
+  }
+
+  function setLiveMessage(text, isError){
+    const msg = $('liveMsg');
+    if (!msg) return;
+    if (!text){
+      msg.style.display = 'none';
+      msg.textContent = '';
+      msg.className = 'live-msg';
+      return;
+    }
+    msg.style.display = 'block';
+    msg.textContent = text;
+    msg.className = 'live-msg' + (isError ? ' err' : '');
+  }
+
+  function updateLiveStatus(){
+    const sm = $('liveStripMsg');
+    const hint = $('liveStripHint');
+    const strip = $('liveStrip');
+    const data = LIVE_TRACE;
+    const status = effectiveLiveStatus(data);
+    const visible = isDeviceLiveVisible();
+    let msg = "";
+    let tone = "";
+    if (!LIVE_ON){
+      msg = "未开始 · 发送后自动回放";
+    } else if (LIVE_ERROR){
+      msg = "实时轨迹读取失败：" + LIVE_ERROR +
+        (LIVE_STOPPED ? "（已停止自动重试）" : "（自动重试中）");
+      tone = "err";
+    } else if (!visible){
+      msg = data
+        ? liveSummary(data, status) + " · 当前页面隐藏，已暂停刷新"
+        : "当前页面隐藏 · 返回后自动刷新";
+    } else if (!data){
+      msg = LIVE_FETCHING ? "正在读取轨迹…" : "等待发送…";
+    } else {
+      msg = liveSummary(data, status);
+      if (status === "ERROR") tone = "err";
+      else if (status === "IDLE" && (Number(data.progress_pct) || 0) >= 99.95) tone = "ok";
+    }
+    if (sm){
+      sm.textContent = msg;
+      sm.className = "live-strip-msg" + (tone ? " " + tone : "");
+    }
+    if (hint){
+      if (!LIVE_ON) hint.textContent = "发送后自动开始";
+      else if (LIVE_STOPPED) hint.textContent = "已停止刷新";
+      else if (!visible) hint.textContent = "已暂停 · 返回后自动刷新";
+      else {
+        const fast = status === "RUNNING" || liveDeviceStatus() === "RUNNING";
+        hint.textContent = fast ? "每 0.25 s 刷新" : "每 0.6 s 刷新";
+      }
+    }
+    if (strip){
+      strip.classList.toggle("open", LIVE_ON && status === "RUNNING");
+      strip.setAttribute("data-live-state", status.toLowerCase());
+    }
+    if (LIVE_ON && LIVE_ERROR){
+      setLiveMessage("实时字迹读取失败：" + LIVE_ERROR +
+        (LIVE_STOPPED ? "。可点【查看实时写字进度】重新尝试。" : "；将自动重试。"), true);
+    } else {
+      setLiveMessage("", false);
+    }
+  }
+
   function updateLiveHud(){
     const hud = $('liveHud');
     if (!hud) return;
     const data = LIVE_TRACE;
     if (!data){
-      hud.innerHTML = "<span class='live-dot'></span><b>实时写字进度</b><span>等待发送…</span>";
+      hud.className = "live-hud idle";
+      let text = "等待发送…";
+      if (LIVE_ERROR) text = "轨迹读取失败";
+      else if (LIVE_FETCHING) text = "正在读取轨迹…";
+      hud.innerHTML = "<span class='live-dot'></span><b>实时写字进度</b><span>" +
+        escHtml(text) + "</span>";
       return;
     }
-    const pageNo = Math.max(1, (Number(data.current_page_index) || 0) + 1);
-    const totalPages = Math.max(1, Number(data.total_pages) || 1);
+    const status = effectiveLiveStatus(data);
+    let cls = "live-hud";
+    if (status === "PAUSED") cls += " paused";
+    else if (status === "ERROR") cls += " error";
+    else if (status === "IDLE") cls += " done";
+    else if (status === "STOPPED" || status === "DISCONNECTED") cls += " idle";
+    hud.className = cls;
     const pct = Math.max(0, Math.min(100, Number(data.progress_pct) || 0));
     const line = Number(data.current_source_line) || 0;
     const totalLines = Number(data.total_source_lines) || 0;
     const xy = data.live_page_xy || [0, 0];
     const pen = data.pen_is_down ? "落笔" : "抬笔";
-    const cmd = String(data.current_command || "").slice(0, 46);
+    let written = 0;
+    const segments = data.segments || [];
+    for (let i = 0; i < segments.length; i++){
+      const seg = segments[i];
+      if (seg[4] && (Number(seg[5]) || 0) <= line) written += 1;
+    }
     hud.innerHTML =
-      "<span class='live-dot'></span><b>第 " + pageNo + "/" + totalPages + " 页</b>" +
-      "<span>已写 <b>" + pct.toFixed(1) + "%</b></span>" +
-      "<span>行 <b>" + line + "/" + totalLines + "</b></span>" +
-      "<span>笔尖 (<b>" + Number(xy[0] || 0).toFixed(1) + ", " +
+      "<div class='live-row'><b><span class='live-dot'></span>" + liveStatusLabel(status) + "</b>" +
+      "<span>" + senderPageLabel(data) + "</span>" +
+      "<span>已写 <b>" + pct.toFixed(1) + "%</b></span></div>" +
+      "<div class='live-row'><span>行 <b>" + line + "/" + totalLines + "</b></span>" +
+      "<span>已写笔画 <b>" + written + "</b></span></div>" +
+      "<div class='live-row'><span>笔尖 (<b>" + Number(xy[0] || 0).toFixed(1) + ", " +
       Number(xy[1] || 0).toFixed(1) + " mm</b>)</span>" +
-      "<span>" + pen + "</span>" +
-      (cmd ? "<span>当前指令 <code>" + escHtml(cmd) + "</code></span>" : "");
+      "<span>" + pen + "</span></div>";
   }
 
   function renderLiveView(){
     const box = $('liveBox');
     if (!box) return;
     LIVE_ON = true;
-    const sm = $('liveStripMsg');
-    if (sm) sm.textContent = "正在读取轨迹…";
     box.innerHTML =
       "<div class='live-wrap'>" +
         "<div class='live-hud' id='liveHud'>" +
@@ -8987,22 +9251,28 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
         "</div>" +
         "<div class='live-canvas-box' id='liveCanvasBox'><canvas id='liveCanvas'></canvas></div>" +
         "<div class='live-legend'>" +
-          "<span><i style='border-color:#123f8f'></i>已写笔画（深蓝）</span>" +
-          "<span><i style='border-color:#ff3b30'></i>当前笔画 / 笔尖</span>" +
-          "<span><i style='border-color:rgba(90,105,125,.45)'></i>未写笔画（淡灰）</span>" +
-          "<span><i style='border-color:#18a058;border-top-style:dashed'></i>文字紧致边界 ink_bounds</span>" +
-          "<span><i style='border-color:#d61e1e'></i>机器原点 ORIGIN (0,0)</span>" +
+          "<span><i style='border-color:#568EEE'></i>已写</span>" +
+          "<span><i style='border-color:#ff3b30'></i>当前笔尖</span>" +
+          "<span><i style='border-color:#9BA8BB'></i>未写</span>" +
+          "<span><i style='border-color:#18a058;border-top-style:dashed'></i>文字边界</span>" +
+          "<span><i style='border-color:#d61e1e'></i>机器原点 (0,0)</span>" +
         "</div>" +
         "<div class='live-msg' id='liveMsg' style='display:none'></div>" +
       "</div>";
+    if (LIVE_RESIZE_OBS){ LIVE_RESIZE_OBS.disconnect(); LIVE_RESIZE_OBS = null; }
+    const canvasBox = $('liveCanvasBox');
+    if (canvasBox && window.ResizeObserver){
+      LIVE_RESIZE_OBS = new ResizeObserver(function(){ scheduleLiveRedraw(); });
+      LIVE_RESIZE_OBS.observe(canvasBox, {box: 'border-box'});
+    }
     updateLiveHud();
+    updateLiveStatus();
     drawLiveTrace();
     requestAnimationFrame(drawLiveTrace);
     refreshLiveTrace().then(scheduleLivePolling);
   }
 
   function renderView(){
-    stopLivePolling();
     const page = selected[pageIndex];
     if (!page) return;
     const files = page.files;
@@ -9084,6 +9354,7 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
       }
     }
     updateBgUI();
+    if (LIVE_ON) scheduleLiveRedraw();
   }
 
   function renderStats(stats){
@@ -9201,8 +9472,15 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
     const badge = $('devBadge');
     badge.textContent = (connected ? (state.port || "已连接") + " · " : "") +
       (DEV_LABELS[status] || status);
-    const liveTab = document.querySelector(".viewtab[data-view='live']");
-    if (liveTab) liveTab.classList.toggle("writing", status === "RUNNING");
+    const liveStrip = $('liveStrip');
+    if (liveStrip) liveStrip.classList.toggle("open", LIVE_ON && status === "RUNNING");
+    if (LIVE_ON && (status === "DISCONNECTED" || status === "ERROR" || status === "STOPPED")){
+      stopLivePolling();
+      LIVE_STOPPED = true;
+      LIVE_ERROR = "";
+      updateLiveHud();
+      updateLiveStatus();
+    }
     let badgeClass = "devbadge";
     if (status === "ERROR") badgeClass += " err";
     else if (active) badgeClass += " busy";
@@ -9238,13 +9516,12 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
     const pct = Math.max(0, Math.min(100, Number(state.progress_pct || 0)));
     $('devProgressFill').style.width = pct.toFixed(2) + "%";
     const totalPages = Number(state.total_pages || 0);
-    const pageNo = Number(state.current_page_index || -1) + 1;
     let progressLabel;
     if (status === "IDLE" && totalPages > 0 && pct >= 100) {
-      progressLabel = "已完成 " + totalPages + " 页 · 100%";
+      progressLabel = "已完成 " + (totalPages === 1 ? senderPageLabel(state) : totalPages + " 页") + " · 100%";
     } else if (totalPages > 0) {
-      progressLabel = "第 " + Math.max(1, pageNo) + "/" + totalPages + " 页 · " +
-        pct.toFixed(1) + "% · 行 " + Number(state.current_line || 0) + "/" +
+      progressLabel = senderPageLabel(state) + " · " +
+        pct.toFixed(1) + "% · 指令 " + Number(state.current_line || 0) + "/" +
         Number(state.total_lines || 0);
     } else if (connected) {
       progressLabel = "已连接 · 空闲";
@@ -9541,9 +9818,12 @@ html{scroll-padding-top:calc(var(--dock-height) + 8px)}
     }
   });
   $('devOpenLive').addEventListener('click', function(){
-    openLiveView(LIVE_JOB_ID || (DEV_STATE && DEV_STATE.current_job_id) || "",
+    const currentJob = (DEV_STATE && DEV_STATE.current_job_id) || "";
+    const job = LIVE_JOB_ID || currentJob;
+    openLiveView(job,
       LIVE_PAGE !== null ? LIVE_PAGE
-        : ((DEV_STATE && DEV_STATE.current_page_key) || (selected[pageIndex] && selected[pageIndex].page) || null));
+        : ((DEV_STATE && DEV_STATE.current_page_key) || (selected[pageIndex] && selected[pageIndex].page) || null),
+      !job || !currentJob || job === currentJob);
   });
   $('devPause').addEventListener('click', function(){
     devPost('/api/device/pause', {}, "已发送 ! 暂停");
