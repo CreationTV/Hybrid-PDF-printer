@@ -660,13 +660,15 @@ class HandwritingEngine:
         if max_width_mm is not None:
             width_limits.append(float(max_width_mm) - 2.0 * pad)
         if bbox is not None and config.fit_to_bbox:
-            width_limits.append(max(1e-6, (bbox[2] - bbox[0]) - 2.0 * pad))
+            # Spacing may use the full PDF span: padding only limits the glyph
+            # size fit, never the letter-spacing squeeze against the span edge.
+            width_limits.append(max(1e-6, (bbox[2] - bbox[0])))
         width_limit = min(width_limits) if width_limits else None
 
         # Retract only the *added* spacing until the widened line fits.  The
         # hard cap is the original span width, so cells / flowchart boxes can
-        # never be crossed; the 1.03 factor merely detects that a compact line
-        # already fills the span and therefore has no room to breathe.
+        # never be crossed; when the compact line already reaches that cap the
+        # retraction simply lands on zero extra spacing.
         spacing_t = 1.0
         if width_limit is not None and width_limit > 1e-9:
             base_box = _box_at(0.0)
@@ -674,7 +676,7 @@ class HandwritingEngine:
             base_w = base_box[2] - base_box[0]
             full_w = full_box[2] - full_box[0]
             if full_w > width_limit:
-                if base_w * _SPACING_FIT_TOLERANCE >= width_limit:
+                if base_w >= width_limit - 1e-6:
                     spacing_t = 0.0
                 else:
                     low, high = 0.0, 1.0
@@ -691,7 +693,7 @@ class HandwritingEngine:
         dx = 0.0
         dy = 0.0
         if bbox is not None and config.fit_to_bbox:
-            target = (bbox[0] + pad, bbox[1] + pad, bbox[2] - pad, bbox[3] - pad)
+            target = (bbox[0], bbox[1] + pad, bbox[2], bbox[3] - pad)
             if target[2] < target[0]:
                 target = (bbox[0], bbox[1], bbox[2], bbox[3])
             if align == "center":

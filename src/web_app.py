@@ -4477,6 +4477,7 @@ _WEB_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hybrid PDF Plotter · 中文工作台</title>
+<link rel="icon" href="data:,">
 <style>
 /* ============================================================
    Hybrid PDF Plotter · 中文工作台 —— 桌面控制台样式
@@ -4577,9 +4578,9 @@ _WEB_HTML = r"""<!DOCTYPE html>
 :root[data-theme="dark"] .btn.icon .i-sun{display:block}
 
 *{box-sizing:border-box}
-html,body{height:100%}
+html,body{min-height:100%}
 body{
-  margin:0;overflow:hidden;background:var(--color-bg);color:var(--color-text);
+  margin:0;background:var(--color-bg);color:var(--color-text);
   font:400 var(--fs-13)/1.5 var(--font-sans);
   -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
   font-variant-numeric:tabular-nums;
@@ -4594,7 +4595,7 @@ img{max-width:100%}
 :focus-visible{outline:none;box-shadow:var(--ring)}
 
 /* ---------- 应用外壳 ---------- */
-.app{height:calc(100vh - 26px);display:flex;flex-direction:column;overflow:hidden}
+.app{min-height:100vh;display:flex;flex-direction:column}
 
 .titlebar{
   flex:0 0 34px;height:34px;display:flex;align-items:center;gap:9px;padding:0 0 0 80px;
@@ -4692,7 +4693,7 @@ input::placeholder,textarea::placeholder{color:#8A97AB}
 input:hover,select:hover,textarea:hover{border-color:var(--color-line-strong)}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--color-primary);box-shadow:var(--ring)}
 select{appearance:none;padding-right:26px;cursor:pointer;
-  background-image:linear-gradient(45deg,transparent 50%,var(--color-text-3) 50%),linear-gradient(135deg,var(--color-text-3) 50%,transparent 50%);
+  background-image:linear-gradient(45deg,transparent 50%,var(--color-muted) 50%),linear-gradient(135deg,var(--color-muted) 50%,transparent 50%);
   background-repeat:no-repeat;background-position:calc(100% - 14px) calc(50% - 2px),calc(100% - 9px) calc(50% - 2px);
   background-size:5px 5px,5px 5px}
 textarea{height:auto;min-height:150px;padding:9px 10px;line-height:1.7;resize:vertical}
@@ -4798,9 +4799,6 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 #content{flex:1;min-height:0;display:none;flex-direction:column}
 #content[style*="display: block"],#content[style*="display:block"]{display:flex!important}
 
-.pagebar{flex:0 0 42px;height:42px;display:flex;align-items:center;gap:10px;padding:0 12px;
-  background:var(--color-surface);border-bottom:1px solid var(--color-line);flex-wrap:nowrap;overflow:hidden}
-.pagebar h3{display:none}
 .tabs{display:flex;gap:4px;margin:0}
 .tab{height:26px;padding:0 10px;border-radius:var(--r-1);background:transparent;border:1px solid transparent;
   color:var(--color-muted);font-size:var(--fs-12);font-weight:500;cursor:pointer;white-space:nowrap;
@@ -4874,19 +4872,12 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .paper-stage .gcode-layer{position:absolute;inset:0;z-index:2;width:100%;height:100%;object-fit: fill;background:#fff}
 .paper-stage.bg-composite .gcode-layer{mix-blend-mode: multiply}
 
-.statgrid{flex:0 0 56px;height:56px;display:flex;align-items:center;gap:8px;padding:0 12px;margin:0;
-  background:var(--color-surface);border-top:1px solid var(--color-line);overflow-x:auto;overflow-y:hidden}
 .stat{flex:0 0 auto;min-width:132px;padding:5px 10px;background:var(--color-surface-2);
   border:1px solid var(--color-line);border-radius:var(--r-1)}
 .stat .k{font-size:var(--fs-11);color:var(--color-muted);line-height:1.35;white-space:nowrap}
 .stat .v{font-size:var(--fs-12);font-weight:600;line-height:1.35;white-space:nowrap;font-variant-numeric:tabular-nums}
 
-.actions{flex:0 0 44px;height:44px;display:flex;align-items:center;gap:8px;padding:0 12px;margin:0;
-  background:var(--color-surface);border-top:1px solid var(--color-line);overflow-x:auto}
-.actions .btn{height:28px}
-
 .msg{display:none;margin:8px 12px 0;padding:9px 11px;border-radius:var(--r-2);font-size:var(--fs-12)}
-.msg.err{display:block;background:var(--color-danger-soft);color:#8F1D15;border:1px solid rgba(192,54,44,.28)}
 .msg.ok{display:block;background:rgba(11,122,75,.07);color:#075E37;border:1px solid rgba(11,122,75,.22)}
 
 .empty{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -4958,7 +4949,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .paper-stage .elem-box .elem-tag{position:absolute;left:0;top:-20px;font-size:10px;line-height:15px;padding:1px 6px;
   border-radius:4px;background:var(--color-primary);color:#fff;white-space:nowrap;display:none;pointer-events:auto;
   align-items:center;gap:5px;box-shadow:0 2px 6px rgba(15,23,42,.2)}
-.paper-stage .elem-box.active .elem-tag,.paper-stage .elem-box:hover .elem-tag,.paper-stage .elem-box.dragging .elem-tag{display:inline-flex}
+.paper-stage .elem-box.active:not(.multi) .elem-tag,.paper-stage .elem-box:hover .elem-tag,.paper-stage .elem-box.dragging:not(.multi) .elem-tag{display:inline-flex}
 .paper-stage .elem-box.active .elem-tag,.paper-stage .elem-box.dragging .elem-tag{background:var(--color-danger)}
 .paper-stage .elem-hide-btn{border:none;background:rgba(255,255,255,.22);color:#fff;border-radius:3px;
   font-size:10px;line-height:13px;padding:0 4px;cursor:pointer;font-weight:600}
@@ -5066,8 +5057,15 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .live-hud{background:#101F35;color:#DBE7FF;border:1px solid #29456E;border-radius:var(--r-1);padding:7px 11px;
   font-size:var(--fs-11);line-height:1.6;display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center}
 .live-hud b{color:#fff}
+.live-hud > span{white-space:nowrap}
+.live-hud .live-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 6px;width:100%}
+.live-row .live-dot{margin-right:8px}
 .live-hud .live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#FF3B30;
   box-shadow:0 0 0 4px rgba(255,59,48,.16);animation:livePulse 1.1s infinite}
+.live-hud.paused .live-dot{background:#F0A22E;box-shadow:0 0 0 4px rgba(240,162,46,.16);animation:none}
+.live-hud.done .live-dot{background:#18A058;box-shadow:0 0 0 4px rgba(24,160,88,.16);animation:none}
+.live-hud.error .live-dot{background:#C73A2A;box-shadow:0 0 0 4px rgba(199,58,42,.16);animation:none}
+.live-hud.idle .live-dot{background:#7F8FA8;box-shadow:0 0 0 4px rgba(127,143,168,.14);animation:none}
 @keyframes livePulse{0%,100%{opacity:1}50%{opacity:.25}}
 .live-canvas-box{position:relative;flex:1;min-height:0;background:#fff;border-radius:var(--r-1);overflow:auto;
   display:flex;justify-content:center;align-items:flex-start;padding:10px}
@@ -5076,6 +5074,7 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .live-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:var(--fs-11);color:#9FB6D8;padding:0 4px}
 .live-legend i{display:inline-block;width:16px;height:0;border-top:2px solid;vertical-align:middle;margin-right:5px}
 .live-msg{color:#C9D7F1;font-size:var(--fs-11);padding:9px;background:#101F35;border-radius:var(--r-1)}
+.live-msg.err{color:#FFB4AC;border:1px solid rgba(255,155,147,.32)}
 
 /* ---------- 旧模式条（左栏顶部） ---------- */
 .modebar{display:flex;gap:2px;padding:2px;background:var(--color-surface-2);border:1px solid var(--color-line);
@@ -5101,31 +5100,16 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   font-size:var(--fs-11);padding:2px 7px;cursor:pointer;font-weight:600}
 
 @media(max-width:1080px){
-  .workspace{grid-template-columns:1fr}
-  .form{display:none}
   .devgrid{grid-template-columns:1fr}
   .speedgrid{grid-template-columns:repeat(2,1fr)}
 }
 
-/* ---------- 左栏步骤面板（5 步切换，不滚动） ---------- */
+/* ---------- 转换设置 ---------- */
 .form{display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .form > .form-body{
   display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px;
   flex:1 1 auto;min-height:0;overflow:auto;
 }
-.stepper{
-  display:flex;gap:3px;padding:3px;flex:0 0 auto;
-  background:var(--color-surface-2);border:1px solid var(--color-line);border-radius:var(--r-2);
-}
-.stepper button{
-  flex:1 1 0;min-width:0;height:26px;padding:0;border:0;border-radius:var(--r-1);
-  background:transparent;color:var(--color-muted);font-size:var(--fs-12);font-weight:500;
-  white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease);
-}
-.stepper button:hover{color:var(--color-text)}
-.stepper button.on{background:var(--color-surface);color:var(--color-text);font-weight:600;box-shadow:var(--shadow-sm)}
-.form-body > .step{display:none;min-height:0}
-.form-body > .step.active{display:block;animation:fadein var(--dur-fast) var(--ease)}
 .step h2.sec .step{display:none}
 .step h2.sec:first-child{margin-top:0}
 .step .hint{margin-top:6px}
@@ -5213,6 +5197,8 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .live-strip-head{display:flex;align-items:center;gap:8px;height:42px;flex:0 0 42px;padding:0 12px}
 .live-strip-head b{font-size:var(--fs-12);font-weight:700}
 .live-strip-msg{font-size:var(--fs-11);color:var(--color-muted)}
+.live-strip-msg.err{color:var(--color-danger)}
+.live-strip-msg.ok{color:var(--color-success)}
 .live-strip-hint{margin-left:auto;font-size:var(--fs-11);color:var(--color-faint)}
 .live-strip-head .live-dot{width:8px;height:8px;border-radius:50%;background:var(--color-line-strong);flex:0 0 auto}
 .live-strip.open .live-dot{background:var(--color-danger);box-shadow:0 0 0 3px rgba(199,58,42,.14)}
@@ -5291,44 +5277,31 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .live-col{display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .live-col > h3{flex:0 0 auto;display:flex;align-items:center;gap:6px}
 .live-col .live-strip-msg{flex:0 0 auto;font-size:var(--fs-12);color:var(--color-muted);margin:2px 0 8px}
-.live-col #liveBox{flex:1 1 auto;min-height:0;display:block;overflow:hidden}
-.live-col .live-wrap{height:100%;display:flex;flex-direction:column;min-height:0}
-.live-col .live-canvas-box{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center}
+.live-col #liveBox{flex:1 1 auto;height:auto;min-height:0;flex-direction:column;padding:0;overflow:auto}
+.live-col .live-wrap{flex:1 0 auto}
+.live-col .live-hud{row-gap:2px;font-variant-numeric:tabular-nums}
+.live-col .live-legend{gap:2px 12px;justify-content:center;color:#C9D7F1}
+.live-col .live-canvas-box{flex:1 0 260px;min-height:260px;align-items:center;overflow:hidden}
 .live-col .live-canvas-box canvas{max-height:100%;max-width:100%;width:auto;height:auto}
+/* 给右下角的悬浮书写控制条留出空间。 */
+.live-col #liveBox:not(:empty){margin-bottom:68px}
+/* 整页滚动时，控制台各列按内容增高。日志独立滚动，纸面留在可见区域。 */
+@media (max-width:1120px), (max-height:790px){
+  #devicePanel .devlog{max-height:clamp(120px,30vh,320px)}
+  .live-col{align-self:start}
+  .live-col #liveBox{flex:none}
+  .live-col .live-canvas-box{flex:0 0 clamp(200px,100dvh - 515px,520px);min-height:200px}
+}
+@media (max-width:1080px){
+  .live-col #liveBox:not(:empty){margin-bottom:100px}
+  .live-col .live-canvas-box{flex-basis:clamp(220px,100dvh - 452px,560px)}
+}
 /* 设备页第一列高度微调：串口 + 点动对零必须一屏全展示 */
 #devicePanel > .devcol:first-child h3{margin:12px 0 8px}
 #devicePanel > .devcol:first-child .grid2{gap:6px 8px}
 #devicePanel > .devcol:first-child .row{gap:6px}
 #devicePanel .jogpad{grid-template-rows:repeat(2,34px);gap:5px}
 #devicePanel .jogpad .btn{height:34px;font-size:var(--fs-14)}
-
-/* ===== 第 4 轮：预览窗格回归 A4 比例（右侧信息栏 + 中间纸面） ===== */
-.paper-stage{max-width:100%;max-height:100%}
-@media (min-width:1200px){
-  #content[style*="display: block"],#content[style*="display:block"]{display:grid!important;grid-template-columns:minmax(0,1fr) 300px;column-gap:14px;align-items:start;padding:0 14px 10px}
-  #viewbox{grid-column:1;grid-row:1/span 8;height:100%;min-height:0;padding:8px 0 0;overflow:hidden}
-  #pagebar,#viewTabs,#scaleBar,#elemPanel,#statgrid,#pageActions{grid-column:2;width:auto;margin:0;padding-left:0;padding-right:0}
-  #pagebar{padding-top:6px;border-bottom:1px solid var(--color-line)}
-  #viewTabs,#scaleBar{margin-top:4px}
-  #elemPanel{max-height:190px;overflow:auto}
-  #statgrid{height:auto;flex:0 0 auto;flex-wrap:wrap;gap:2px 10px;align-content:flex-start;padding:6px 0}
-  #pageActions{height:auto;flex:0 0 auto;flex-wrap:wrap;gap:6px;padding:6px 0}
-}
-@media(max-width:1080px){
-  .workspace{grid-template-columns:1fr;overflow:visible}
-  .app{height:auto;min-height:calc(100vh - 26px);overflow:visible}
-  .form{display:flex;max-height:44vh;border-right:0;border-bottom:1px solid var(--color-line)}
-  .results{min-height:460px}
-}
-@media (min-width:1200px){
-  #statgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 10px;align-items:center}
-  #statgrid .stat{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #pageActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-}
-@media (min-width:1200px){
-  #statgrid .stat{min-width:0;padding:2px 8px;display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-  #statgrid .stat .v{overflow:hidden;text-overflow:ellipsis}
-}
 
 /* ===== 第 5 轮：实时调速回到设备页（发送控制右侧），四栏 ===== */
 .devgrid{grid-template-columns:minmax(0,318px) minmax(0,1fr) minmax(0,252px) minmax(0,296px)}
@@ -5350,12 +5323,8 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 .bgrow{flex-wrap:wrap}
 .bgrow .btn,.bgmodebar .btn{height:auto;min-height:26px;white-space:normal;line-height:1.3;padding-top:4px;padding-bottom:4px}
 .bggrid label,.bggrid .f{white-space:normal;line-height:1.3}
-#statgrid .stat{display:block;min-width:0}
-#statgrid{max-height:200px;overflow:auto}
 #elemBatchBar{flex-wrap:wrap;gap:4px 6px}
 #elemBatchBar span,#elemBatchBar .k,#elemBatchBar .v{white-space:normal;line-height:1.35}
-#step1,#step2,#step3,#step4,#step5{overflow:auto;min-height:0}
-:root[data-theme="dark"] #msg{color:#5FE3AE}
 :root[data-theme="dark"] #pageTabs .tab.active{background:#3D68E0;border-color:#3D68E0;color:#fff}
 :root[data-theme="dark"] #elemBatchBar span{color:#C9D6E8}
 :root[data-theme="dark"] #axisHintLeft,:root[data-theme="dark"] #axisHintLeft span{color:#8FB0FF}
@@ -5374,35 +5343,10 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
   #devicePanel .devcol{overflow:visible}
 }
 
-/* ===== 第 6 轮：结果区不裁切、统计卡不重叠 ===== */
-#pageBadges{flex-wrap:wrap;overflow:visible;row-gap:4px}
-#pageBadges .badge{max-width:none;white-space:normal;overflow:visible;text-overflow:clip;flex:0 0 auto}
-#viewTabs{flex-wrap:wrap;overflow:visible;row-gap:4px}
-#viewTabs .viewtab{white-space:nowrap;flex:0 0 auto}
-#scaleBar{flex-wrap:wrap;overflow:visible;row-gap:4px}
-#scaleBar .btn{min-width:46px;white-space:nowrap}
-#statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));grid-auto-rows:min-content;align-content:start;gap:6px 10px;overflow:auto;max-height:212px;padding-right:2px}
-#statgrid .stat{display:flex;flex-direction:column;gap:1px;min-width:0;overflow:hidden;padding:4px 6px;border-radius:6px}
-#statgrid .stat .k,#statgrid .stat .v{min-width:0;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;white-space:normal}
 #elemBatchBar{flex-wrap:wrap;overflow:visible;row-gap:4px}
 #elemBatchBar > span{white-space:normal;overflow:visible}
 :root[data-theme="dark"] #elemBatchBar > span,:root[data-theme="dark"] #elemBatchBar .k{color:#C9D6E8}
 :root[data-theme="dark"] #elemBatchBar .v{color:#9FB2CC}
-
-/* 第 6 轮修正：右侧信息栏显式分行，编辑栏不再压住统计卡 */
-@media (min-width:1200px){
-  #content[style*="display: block"],#content[style*="display:block"]{grid-template-rows:auto auto auto auto auto auto;grid-auto-flow:row;row-gap:6px}
-  #viewbox{grid-column:1;grid-row:1/7}
-  #pagebar{grid-row:1}
-  #viewTabs{grid-row:2}
-  #scaleBar{grid-row:3}
-  #elemPanel{grid-row:4;position:static!important;max-height:none!important;overflow:visible!important}
-  #statgrid{grid-row:5;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;max-height:150px;overflow:auto;align-content:start}
-  #statgrid .stat{display:flex;align-items:baseline;justify-content:space-between;gap:6px;min-width:0;overflow:hidden;padding:2px 8px}
-  #statgrid .stat .k{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #statgrid .stat .v{flex:0 0 auto;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
-  #pageActions{grid-row:6}
-}
 
 /* 第 7 轮：设备页四模块等宽 */
 .devgrid{grid-template-columns:repeat(4,minmax(0,1fr))}
@@ -5413,54 +5357,6 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 #elemBatchBar .batch-v{color:#5b7195}
 :root[data-theme="dark"] #elemBatchBar .batch-k{color:#C9D6E8}
 :root[data-theme="dark"] #elemBatchBar .batch-v{color:#A8BAD2}
-
-/* ===== 第 8 轮：仿真参数调节 UI 收进右侧边栏 ===== */
-@media (min-width:1200px){
-  #content[style*="display: block"],#content[style*="display:block"]{grid-template-columns:minmax(0,1fr) 326px;column-gap:0;padding:0 0 8px}
-  #viewbox{grid-column:1;grid-row:1;height:100%;min-height:0;padding:8px 12px 0;overflow:hidden}
-  .side-rail{grid-column:2;grid-row:1;height:100%;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:8px 12px 12px;border-left:1px solid var(--color-line);background:var(--color-surface)}
-  .side-rail > *{width:100%;margin:0;padding-left:0;padding-right:0;flex:0 0 auto}
-  .side-rail #pagebar{padding-top:2px}
-  .side-rail #elemPanel{border:1px solid var(--color-line);border-radius:10px;padding:8px;background:var(--color-surface-2)}
-  .side-rail #elemPanel .etrow{display:grid;grid-template-columns:1fr 1fr;gap:6px;align-items:center}
-  .side-rail #elemPanel .etinfo{grid-column:1/-1;flex:1 1 auto;font-size:var(--fs-11)}
-  .side-rail #elemPanel .etrow .btn{width:100%}
-  .side-rail #elemPanel .etrow .chk{min-height:26px;padding-left:2px}
-  .side-rail #elemBatchBar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;align-items:center}
-  .side-rail #elemBatchBar .batch-k,.side-rail #elemBatchBar .batch-v{grid-column:1/-1;margin:0}
-  .side-rail #elemBatchBar input{width:100%}
-  .side-rail #statgrid{max-height:none;overflow:visible;grid-template-columns:1fr}
-  .side-rail #pageActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-  .side-rail #scaleBar{margin-top:0}
-}
-@media (max-width:1199px){ .side-rail{padding:6px 14px;display:flex;flex-direction:column;gap:8px} }
-
-/* ===== 第 9 轮：网页缩放/窄视口时参数栏不挤扁，改为框内折叠 + 滚轮浏览 ===== */
-.side-rail{overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
-.side-rail > *{flex:0 0 auto;min-width:0}
-.side-rail #elemPanel .etrow{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}
-.side-rail #elemPanel .etrow .btn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;padding-left:4px;padding-right:4px}
-.side-rail #elemBatchBar{grid-template-columns:repeat(auto-fit,minmax(62px,1fr))}
-.side-rail #elemBatchBar .btn{white-space:nowrap;min-width:0;padding-left:4px;padding-right:4px}
-.side-rail #elemPanel .etrow .chk{white-space:normal;line-height:1.25}
-@media (max-width:1199px){
-  #content[style*="display: block"],#content[style*="display:block"]{grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto!important}
-  .side-rail{max-height:min(46vh,420px);margin:0 14px 10px;padding:8px 10px;border:1px solid var(--color-line);border-radius:10px;background:var(--color-surface);flex:0 0 auto;display:flex;flex-direction:column;gap:8px}
-  .side-rail #elemPanel .etrow{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
-}
-
-/* 第 9 轮修正：参数栏按钮保底宽度，批量缩放按钮不缩字 */
-.side-rail #elemPanel .etrow .btn{min-width:68px;min-height:26px}
-.side-rail #elemBatchBar{grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}
-.side-rail #elemBatchBar .btn{min-width:64px;min-height:24px}
-.side-rail #elemBatchBar #elemBatchScaleApply,.side-rail #elemBatchBar .chk{grid-column:1/-1}
-.side-rail #elemBatchBar #elemBatchScalePct{grid-column:span 2}
-
-/* 第 9 轮修正：边栏与纸面预览同高，铺满内容区 */
-@media (min-width:1200px){
-  #content[style*="display: block"],#content[style*="display:block"]{grid-template-rows:minmax(0,1fr)!important;align-items:stretch}
-  .side-rail{height:100%!important;align-self:stretch}
-}
 
 /* 第 9 轮修正：窄视口（≈160% 缩放）设备页不折行、不叠字 */
 #devicePanel .jogpad{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,34px)}
@@ -5510,151 +5406,198 @@ h2.sec.passive .step{background:var(--color-surface-2);color:var(--color-muted)}
 /* 第 9 轮修正 7：窄屏状态行限宽，主动折成两行 */
 @media (max-width:1200px){ #devicePanel #devSpeedLive{max-width:44ch} }
 
-/* ===== 第 10 轮：边栏内页签条/徽标不再裁切、参数栏不压缩放条 ===== */
-.side-rail > *{margin-top:0!important;margin-bottom:0!important}
-.side-rail #pagebar{height:auto!important;flex:0 0 auto!important;flex-wrap:wrap;align-items:flex-start;gap:6px;padding:4px 0}
-.side-rail #pageTabs{width:100%;flex-wrap:wrap;gap:4px}
-.side-rail #pageBadges{margin-left:0;overflow:visible;flex-wrap:wrap;gap:4px;width:100%}
-.side-rail #pageBadges .badge{max-width:100%;height:auto;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.3}
-.side-rail #elemPanel{position:static!important;flex:0 0 auto;top:auto!important}
-.side-rail #scaleBar{flex-wrap:wrap;gap:4px}
-
-/* ===== 第 11 轮：左栏两个父级折叠（转换设置 / 预览与信息）；原右侧边栏并入左栏 ===== */
-.form-body > .step{display:block!important;padding:0 12px 10px;border:0;background:none}
-.form-body > .step + .step{border-top:1px dashed var(--color-line);padding-top:10px;margin-top:2px}
-.form-body > .step:first-of-type{padding-top:8px}
-.form-body.steps-hidden > .step{display:none!important}
-.acc-head{display:flex;align-items:center;gap:8px;width:100%;height:38px;margin:0;padding:0 12px;border:0;border-radius:0;
-  background:var(--color-surface-2);color:var(--color-text);font:600 13px/1 var(--font-sans);text-align:left;cursor:pointer}
-.acc-head:hover{background:var(--color-surface-3)}
-.acc-head .acc-sub{margin-left:auto;font-weight:400;font-size:var(--fs-11);color:var(--color-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.acc-head::before{content:"▾";flex:0 0 auto;width:10px;font-size:10px;color:var(--color-muted)}
-.acc-head:not(.on)::before{content:"▸"}
-.acc-head.on{border-bottom:1px solid var(--color-line)}
-#sideRail.acc-hidden{display:none}
-.form-body #sideRail{display:flex;flex-direction:column;gap:10px;height:auto;max-height:none;overflow:visible;
-  border:0;border-radius:0;padding:10px 12px 12px;background:none}
-.form-body #sideRail > *{width:100%;min-width:0;margin:0;padding-left:0;padding-right:0}
-#content{grid-template-columns:minmax(0,1fr)}
-.form-body #pageBadges .badge{font-size:var(--fs-11);padding:2px 7px}
-.form-body #statgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
-
-/* 第 11 轮修正：左栏父级不被 flex 压缩 */
-.form-body > .step,.form-body > .acc-head,.form-body > #sideRail{flex:0 0 auto!important;min-height:0}
-.form-body{overflow-y:auto!important}
-
-/* 第 11 轮修正 2：步骤不再各自滚动（整栏滚动），机器设置浮层压住设备页 */
-.form-body > .step{max-height:none!important;overflow:visible!important;height:auto!important}
-.toolbar{position:relative;z-index:800}
-#tbMachineWrap{position:relative;z-index:810}
-#machinePop{z-index:820}
-
-/* 第 11 轮修正 3：背景图面板收起时内容真正隐藏，不再溢出压住生成按钮/预览信息 */
-#bgPanel{height:auto!important;max-height:none!important;overflow:visible!important}
-#bgPanel:not([open]) > .bgbody{display:none!important}
-#bgPanel[open] > .bgbody{display:block}
-
-/* 第 11 轮修正 4：窄屏堆叠时状态栏回到文档流末尾，避免盖住滚动内容 */
-@media (max-width:1180px){
-  .statusbar{position:static!important}
-  .app{height:auto!important;min-height:auto!important}
+/* 工具栏和设置导航共用吸顶高度。 */
+:root{--dock-height:52px}
+html{scroll-padding-top:calc(var(--dock-height) + 8px)}
+.toolbar{position:sticky;top:0;z-index:800;flex-basis:var(--dock-height);height:var(--dock-height);
+  box-shadow:0 1px 0 var(--color-line),0 6px 14px -12px rgba(15,23,42,.45)}
+.tb-left,.tb-right{flex:none}
+#tbStatus{max-width:148px;overflow:hidden;text-overflow:ellipsis}
+#tbStatus .dot{flex:none}
+#tbStatusText{overflow:hidden;text-overflow:ellipsis}
+#tbMachineWrap{z-index:1}
+#machinePop{max-height:calc(100dvh - var(--dock-height) - 54px)}
+#generate[hidden],.btn[hidden],.toolbar .short-label{display:none}
+#tbConnect{gap:0}
+#tbGenerate[aria-busy="true"] svg{animation:spin 1.4s linear infinite}
+@media(max-width:1160px){
+  .toolbar,.tb-left,.tb-right{gap:5px}
+  .toolbar{padding:0 10px}
+  .toolbar > .tb-right > .btn:not(.icon),.tb-left .btn{padding:0 7px}
+  .toolbar .full-label{display:none}
+  .toolbar .short-label{display:inline}
+  .toolbar .vsep{margin:0 2px}
+  #tbStatus{max-width:116px}
+}
+@media(max-width:940px){
+  :root{--dock-height:84px}
+  .titlebar{padding:0 12px}
+  .tb-caption{position:static;padding:0;margin-left:auto}
+  .toolbar{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-template-rows:32px 32px;align-content:center;gap:6px}
+  .tb-left{display:contents}
+  #viewSeg,.tb-right{grid-area:1/1/2/-1;width:max-content}
+  .toolbar .vsep{display:none}
+  .toolbar > .tb-right > .btn:not(.icon),.tb-left .btn{height:32px}
+  .toolbar:has(#tbDirectPrint[hidden]) #tbGenerate{grid-column:span 2}
+  #machinePop{right:-34px;top:calc(100% + 48px)}
+}
+@media(max-width:600px){
+  .titlebar .doc,.tb-divider,.toolbar .tb-label,#tbImport svg,#tbSample svg,#tbDirectPrint svg,#tbRenderImage svg{display:none}
+  .toolbar{padding:0 8px;column-gap:5px}
+  #viewSeg button{padding:0 6px}
+  #tbStatus{max-width:78px}
+  #tbMachineWrap #btnMachine{width:32px}
+  .toolbar > .tb-right > .btn:not(.icon),.tb-left .btn{padding:0 6px}
+  .toolbar #tbImport,.toolbar #tbSample{min-width:68px}
+  .statusbar{gap:8px}
+  .statusbar .sb-right{display:none}
+  #machinePop .grid3{grid-template-columns:1fr 1fr}
+}
+@media(max-width:440px){
+  #tbStatus{display:none}
+  #tbGenerate svg{display:none}
+  #viewSeg button{padding:0 4px}
+  .toolbar #tbImport,.toolbar #tbSample{min-width:64px}
+  .toolbar > .tb-right > .btn:not(.icon),.tb-left .btn{padding:0 4px}
+  .statusbar .sb-item:nth-child(3){display:none}
 }
 
-/* 第 11 轮修正 5：状态栏常驻文档流末尾（各面板自身滚动，不需要悬浮） */
-.statusbar{position:static!important}
-
-/* 第 12 轮：左栏内视图页签 / 缩放条换行后高度自适应，不再压到下一条 */
-#viewTabs{height:auto!important;flex:0 0 auto!important;min-height:34px;padding:4px 0;align-items:center}
-#viewTabs .viewtab{height:26px}
-#scaleBar{height:auto!important;flex:0 0 auto!important;min-height:34px;padding:2px 0}
-
-/* 第 13 轮：参数/预览区实测问题修正
-   1) 预览与信息整组移到左栏顶部（紧邻画布），转换设置在下
-   2) 页签条在左栏内高度自适应（3 页页签换行不再被裁）
-   3) 统计卡数值不再被 83px 的列宽裁掉
-   4) 组标题吸顶 */
-.form-body{display:flex;flex-direction:column}
-.form-body > #accPreviewHead{order:-4}
-.form-body > #sideRail{order:-3}
-.form-body > #accConvertHead{order:-2}
-.form-body > .step{order:-1}
-.acc-head{position:sticky;top:0;z-index:5;box-shadow:0 1px 0 var(--color-line)}
-#sideRail .pagebar,.form-body .pagebar{height:auto!important;flex:0 0 auto!important;flex-wrap:wrap;align-items:center;padding:4px 0;overflow:visible}
-#sideRail .pagebar .tabs{flex-wrap:wrap;gap:4px}
-.form-body #statgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
-.form-body #statgrid .stat{min-width:0;padding:6px 8px}
-.form-body #statgrid .stat .v{font-size:12px;line-height:1.3;white-space:normal;overflow-wrap:anywhere;word-break:break-word}
-.form-body #statgrid .stat .k{font-size:var(--fs-11);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-
-/* 第 13 轮修正：窄屏堆叠时左栏不再内部滚动（内容全部展开，随文档滚动），
-   避免被裁掉的内容与状态栏区域产生矩形相交 */
-@media (max-width:1180px){
-  .panel.form{height:auto!important;max-height:none!important}
-  .form-body{overflow:visible!important;max-height:none!important;height:auto!important}
-}
-
-/* 第 14 轮：左栏取消内部滚动（随文档滚动），彻底消除"内容滚出容器后压住标题栏/状态栏"的矩形相交；
-   徽标与统计卡改为高度自适应（不再按单行高度裁切） */
-.panel.form{height:auto!important;max-height:none!important;overflow:visible!important}
-.form-body{overflow:visible!important;max-height:none!important;height:auto!important}
-.workspace{align-items:flex-start}
-.acc-head{position:static!important;box-shadow:none}
-.form-body #pageBadges .badge{height:auto!important;min-height:22px;line-height:1.35;padding:2px 8px;display:inline-flex;align-items:center;white-space:normal;overflow:visible;max-width:100%}
-.form-body #statgrid .stat{height:auto!important;align-content:start;row-gap:2px}
-.form-body #statgrid .stat .v{white-space:normal}
-
-/* 第 14 轮修正：整页随内容增长（不再用视口高度裁切左栏），文档自身滚动 */
-.app{height:auto!important;min-height:100vh}
-.workspace{height:auto!important;overflow:visible!important;align-items:flex-start}
-.panel.results{min-height:596px;height:auto}
-
-/* 第 15 轮：整页滚动方案下把「预览与信息」提到左栏最上（画布不再沉到 1300px 处），设置在其下 */
-.form-body{display:flex;flex-direction:column}
-.form-body > #accPreviewHead{order:-6}
-.form-body > #sideRail{order:-5}
-.form-body > #accConvertHead{order:-4}
-
-/* ===== 第 16 轮：复选框文字不再被方框压住 + 预览滚轮缩放 ===== */
-.side-rail #elemPanel .etrow .chk,
-.side-rail #elemBatchBar .chk,
-.elemtoolbar .chk{padding-left:24px!important;padding-right:8px!important;min-height:26px;display:inline-flex;align-items:center}
-.side-rail #elemPanel .etrow .chk{justify-content:flex-start;white-space:nowrap}
-.side-rail #elemBatchBar .chk{justify-content:flex-start;white-space:nowrap}
-.vzoom-hint{margin-left:auto;display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-11);color:var(--color-muted);white-space:nowrap}
-.vzoom-hint b{font-weight:600;color:var(--color-text);font-variant-numeric:tabular-nums}
-.viewbox.zoomed{align-items:flex-start;justify-content:flex-start;padding:12px}
-#content[style*="display: block"] #viewbox,#content[style*="display:block"] #viewbox,#viewbox.zoomed{overflow:auto!important}
-
-/* 第 16 轮修正：批量缩放栏里 input{width:100%} 把复选框也拉宽了（319px 的白色块压住文字），只让数字输入占满 */
-.side-rail #elemBatchBar input[type="checkbox"]{width:24px!important;height:24px!important;min-width:24px!important;
-  left:0!important;top:50%!important;transform:translateY(-50%)!important;margin:0!important}
-.side-rail #elemBatchBar input[type="number"]{width:100%}
-
-/* ===== 第 17 轮：整页可滚动（body 原本 overflow:hidden 把下方内容锁死）+ 模式切换吸附置顶 ===== */
-html,body{height:auto!important;overflow-y:auto!important;overflow-x:hidden!important}
-body{min-height:100vh}
-.app{overflow:visible!important;height:auto!important}
-.workspace{overflow:visible!important}
-.form-body > .modebar-top{order:-9;position:sticky;top:0;z-index:30;margin:0 0 2px;flex:0 0 auto;
-  background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--r-2);
-  box-shadow:0 4px 10px -6px rgba(15,23,42,.35)}
-.form-body > .modebar-top .modetab{height:30px}
-
-/* ===== 第 18 轮：滚动容器归到 html（body 也 auto 时 sticky 不生效） ===== */
-html{overflow-y:auto!important;overflow-x:hidden!important;height:auto!important}
-body{overflow:visible!important;height:auto!important;min-height:100vh}
-
-/* ===== 第 19 轮：PDF / 手动输入 整段切换；右侧预览随滚动保持可见 ===== */
-#stepText .sec{margin-top:0}
+.workspace{align-items:start}
+.panel.form,.form > .form-body{overflow:visible}
+.form-body > .step{scroll-margin-top:84px;min-width:0;padding:0 8px 8px}
+.form-body > #stepText,.form-body.text-mode > #step1,.form-body.text-mode > #step4,
+.form-body.text-mode [data-step="step4"]{display:none}
+.form-body.text-mode > #stepText{display:block}
 #stepText textarea{min-height:170px}
-.panel.results{position:sticky;top:12px;align-self:start;max-height:calc(100vh - 24px);overflow:auto}
+.form-body > .modebar-top{margin:0;position:sticky;top:var(--dock-height);z-index:30;flex:none;
+  box-shadow:0 -10px 0 var(--color-surface)}
+.modebar-top .modetab{height:32px}
+.acc-head{display:flex;align-items:center;gap:6px;padding:0 8px;font-size:13px;font-weight:600}
+#accConvertHead{position:sticky;top:calc(var(--dock-height) + 38px);z-index:29;background:var(--color-surface);
+  min-height:36px;box-shadow:0 -8px var(--color-surface),0 1px var(--color-line);margin-bottom:5px}
+.acc-head .acc-t{white-space:nowrap}
+.section-nav{margin-left:auto;display:flex;gap:2px}
+.section-nav button{border:0;background:none;font-size:12px;padding:5px;color:var(--color-muted);cursor:pointer;border-radius:5px}
+.section-nav button:hover,.section-nav button:focus-visible{background:var(--color-primary-soft);color:var(--color-primary)}
+#jumpPreview{display:none}
+.drop{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 10px}
+.drop .big{grid-row:1/3}
+.drop input{height:100%;width:100%}
+.drop:focus-within{box-shadow:var(--ring);border-color:var(--color-primary)}
+#fileLabel,.hint,.fontinfo{overflow-wrap:anywhere}
+#fileLabel.invalid{color:var(--color-danger)}
+.form-body > .step:not(#step1,#stepText){border-top:1px solid var(--color-line);padding-top:12px;margin-top:4px}
+.step > .grid2 + .grid2{border-top:1px dashed var(--color-line);padding-top:8px;margin-top:2px}
+.step label.f{font-size:13px;font-weight:600;color:var(--color-text-2);margin:12px 0 6px}
+.step label.f b{font-size:12px}
+#bgPanel:not([open]) > .bgbody{display:none}
+#bgPanel[open] > .bgbody{display:block}
+#bgPanel{height:auto;max-height:none;overflow:visible}
+@media(max-width:940px){
+  .workspace{grid-template-columns:minmax(0,1fr)}
+  .panel.form{border-right:0;border-bottom:1px solid var(--color-line)}
+  #jumpPreview{display:inline-flex;color:var(--color-primary)}
+}
+@media(max-width:480px){
+  .form > .form-body{padding:8px}
+  .section-nav button{padding:6px 4px}
+  .grid2,.grid3{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid2 > *,.grid3 > *{min-width:0}
+  .modebar-top .modetab{padding:0 3px}
+  .view-device{padding:2px}
+  .devhead{flex-wrap:wrap}
+}
 
-/* 第 19 轮修正：4604 行的 .form-body>.step{display:block!important} 会压过 inline style，
-   整段切换必须用同权重+!important 的类规则 */
-.form-body > #stepText{display:none!important}
-.form-body.text-mode > #stepText{display:block!important}
-.form-body.text-mode > #step1,
-.form-body.text-mode > #step4{display:none!important}
+/* 预览工具区按内容增高，纸面独占剩下的空间。 */
+#results{position:sticky;top:var(--dock-height);height:calc(100dvh - var(--dock-height) - 34px);
+  min-height:460px;isolation:isolate}
+#accPreviewHead{flex:none;padding:7px 14px;background:var(--color-surface);gap:10px;flex-wrap:wrap}
+#previewCollapse{margin-left:auto}
+#pageActions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+#pageActions:empty{display:none}
+#pageActions:not(:empty) + #previewCollapse{margin-left:0}
+#pageActions .btn{padding:0 9px;height:28px}
+.side-rail{flex:none;background:var(--color-surface);padding:0 14px 8px;max-height:46%;overflow:auto;
+  box-shadow:0 3px 8px -6px rgba(15,23,42,.24);z-index:1}
+#results:not(.ready) .side-rail{display:none}
+.preview-nav,.preview-tools,.zoom-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.preview-nav{justify-content:space-between;gap:4px 12px}
+#pageTabs{max-width:100%;overflow:auto;padding:3px 0}
+#viewTabs{flex:0 1 auto;padding:0;height:auto;min-height:32px;flex-wrap:wrap;overflow:visible;row-gap:4px;border:0}
+#viewTabs button{padding:0 8px;height:28px}
+.preview-tools{margin-top:5px}
+.preview-tools .btn,#scaleToggle{height:28px;padding:0 9px}
+.preview-tools .btn[aria-expanded=true],#scaleToggle[aria-expanded=true]{color:var(--color-primary);
+  border-color:var(--color-primary-soft-2);background:var(--color-primary-soft)}
+#pageBadges{flex-wrap:wrap;margin:0;gap:4px}
+#pageBadges .badge{white-space:normal;height:auto;min-height:23px;overflow-wrap:anywhere}
+.zoom-controls{margin-left:auto;gap:3px;font-size:12px;color:var(--color-muted)}
+.zoom-controls .btn{min-width:28px;padding:0 6px;font-size:15px}
+.zoom-controls #vzoomReset{font-size:12px;min-width:56px}
+#scaleBar{flex:none;flex-wrap:wrap;height:auto;padding:8px 14px;border:0;gap:6px}
+#scaleBar[hidden],#statgrid[hidden],#elemPanel[hidden]{display:none}
+#scaleBar small{font-size:12px;color:var(--color-muted)}
+#scaleBar .btn{color:var(--color-primary);height:26px}
+#elemPanel,#statgrid{padding:10px;margin:8px 0 0;border:1px solid var(--color-line);border-radius:var(--r-2)}
+#elemPanel .btn{min-height:26px}
+#elemPanel .chk{padding-left:24px;min-height:26px;white-space:nowrap}
+#elemPanel .etinfo{overflow-wrap:anywhere}
+#elemBatchBar input[type=number]{width:68px}
+#statgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:6px}
+#statgrid .stat{min-width:0}
+#statgrid .stat .v{white-space:normal;overflow-wrap:anywhere}
+#content{min-width:0}
+#viewbox{align-items:safe center;justify-content:safe center}
+.viewbox.panning,.viewbox.panning *{cursor:grabbing!important;user-select:none}
+.paper-stage:not(.elem-pick,.bg-drag,.pick-ready){cursor:grab}
+#results.view-html .preview-tools,#results.view-html #elemPanel,#results.view-html #statgrid,
+#results.view-html #scaleBar,#results.view-html #scaleToggle,#results.view-html #msg{display:none}
+#results.view-html #viewbox{padding:0}
+/* 书写回放限制在结果区内部，不接管整个工作区 */
+#results.view-html #viewbox{overflow:hidden!important}
+#results.view-html #viewbox iframe{width:100%!important;height:100%!important;display:block}
+#results.view-html{max-height:calc(100vh - 76px)}
+.workspace.preview-collapsed{grid-template-columns:minmax(0,1fr)}
+#results.collapsed{display:none}
+#previewRestore{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:55;
+  border-radius:10px 0 0 10px;height:44px;box-shadow:var(--shadow-md)}
+@media(max-width:1100px) and (min-width:941px){
+  .workspace{grid-template-columns:338px minmax(0,1fr)}
+  #viewTabs button{padding:0 6px}
+}
+@media(max-width:940px){
+  #results{position:relative;top:auto;height:calc(100dvh - var(--dock-height) - 12px);min-height:510px}
+}
+@media(max-width:640px){
+  #pageActions:not(:empty) + #previewCollapse{margin-left:auto}
+  #pageActions{order:1;width:100%;gap:4px}
+  #pageActions .btn{flex:auto;padding:0 5px}
+  #accPreviewHead{padding:8px;gap:6px}
+  .side-rail{padding:0 8px 8px;max-height:52%}
+  #viewTabs button{padding:0 4px}
+  #pageTabs{flex:1 0 100%}
+  .preview-tools .btn,#scaleToggle{padding:0 7px}
+  #statgrid{grid-template-columns:1fr 1fr}
+  #elemPanel .etinfo{flex-basis:100%}
+  #results #viewbox,#results.view-html #viewbox{padding-bottom:92px}
+  .float-pad{bottom:8px;right:8px}
+}
+@media(max-height:540px){
+  #results{position:relative;top:auto}
+}
+
+/* 任务进度和错误信息不受预览显隐影响。 */
+.convert-progress.main,.msg.err{position:fixed;right:12px;top:calc(var(--dock-height) + 42px);width:min(360px,calc(100vw - 24px));
+  margin:0;border:1px solid var(--color-line);border-radius:10px;background:var(--color-surface);box-shadow:var(--shadow-md);
+  z-index:70;max-height:36dvh;overflow:auto;overflow-wrap:anywhere}
+.convert-progress.main{transition:opacity .2s ease,transform .2s ease,visibility .2s ease;pointer-events:none}
+.convert-progress.main.on.done-hide{opacity:0;transform:translateY(-8px);visibility:hidden}
+.msg.err{display:flex;align-items:flex-start;gap:8px;color:var(--color-danger);border-color:currentColor}
+.msg.err .btn{margin-left:auto;flex:none}
+@media(max-width:940px){.msg.err{top:auto;bottom:100px}}
+.msg.ok{flex:none;background:var(--color-surface);color:var(--color-success);border:none;border-radius:0;max-height:64px;
+  margin:0;padding:6px 14px;line-height:1.5;overflow:auto;overflow-wrap:anywhere}
+@media(prefers-reduced-motion:reduce){.convert-progress.main,#tbGenerate[aria-busy=true] svg{transition:none;animation:none}}
 </style>
 </head>
 <body>
@@ -5665,30 +5608,30 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     <span class="product">Hybrid PDF Plotter</span>
   </div>
   <span class="tb-divider"></span>
-  <span class="doc">中文工作台 · 单线手写体 → GRBL 写字机</span>
-  <div class="tb-caption"><span class="ver">v1.0</span></div>
+  <span class="doc">单线手写体 → GRBL 写字机</span>
+  <div class="tb-caption"><span class="ver">本地工作台</span></div>
 </header>
 <div class="toolbar">
   <div class="tb-left">
     <button class="btn ghost" id="tbImport" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/></svg>
-      导入 PDF / DOCX
+      <span class="full-label">导入 PDF / DOCX</span><span class="short-label">导入</span>
     </button>
     <button class="btn ghost" id="tbSample" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h9l7 7v9H4z"/><path d="M13 4v7h7"/></svg>
-      内置示例
+      <span class="full-label">内置示例</span><span class="short-label">示例</span>
     </button>
-    <button class="btn primary" id="tbGenerate" type="button">
+    <button class="btn primary" id="tbGenerate" type="button" aria-controls="results">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><circle cx="12" cy="12" r="3.2"/></svg>
-      生成并仿真预览
+      <span class="full-label">生成并仿真预览</span><span class="short-label">生成预览</span>
     </button>
     <button class="btn ghost" id="tbDirectPrint" type="button" title="跳过手写字体替换，保留 PDF / DOCX 原始字形直接单线化生成 G-code">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-      原样直打（不换字体）
+      <span class="full-label">原样直打（不换字体）</span><span class="short-label">原样直打</span>
     </button>
     <button class="btn ghost" id="tbRenderImage" type="button" title="无需连接写字机，直接渲染并导出手写效果 PNG / JPG 图片">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-      仅出图 PNG/JPG
+      <span class="full-label">仅出图 PNG/JPG</span><span class="short-label">仅出图</span>
     </button>
     <span class="vsep"></span>
     <div class="seg" id="viewSeg" role="tablist" aria-label="视图切换">
@@ -5697,12 +5640,12 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     </div>
   </div>
   <div class="tb-right">
-    <span class="pill" id="tbStatus"><span class="dot"></span>设备未连接</span>
-    <button class="btn ghost" id="tbConnect" type="button">连接设备</button>
+    <span class="pill" id="tbStatus"><span class="dot"></span><span id="tbStatusText">设备未连接</span></span>
+    <button class="btn ghost" id="tbConnect" type="button"><span id="connectLabel">连接</span><span class="tb-label">设备</span></button>
     <div class="tb-item" id="tbMachineWrap">
-      <button class="btn ghost" id="btnMachine" type="button" aria-haspopup="dialog" aria-expanded="false" title="展开机器设置（轴向映射与默认参数）">
+      <button class="btn ghost" id="btnMachine" type="button" aria-label="机器设置" aria-haspopup="dialog" aria-expanded="false" title="展开机器设置（轴向映射与默认参数）">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10"/><path d="M18 7h2"/><circle cx="16" cy="7" r="2"/><path d="M4 17h6"/><path d="M14 17h6"/><circle cx="12" cy="17" r="2"/></svg>
-        机器设置
+        <span class="tb-label">机器设置</span>
       </button>
       <div class="popover" id="machinePop" role="dialog" aria-label="机器设置" hidden>
         <div class="pop-head"><b>机器设置</b><span class="pop-sub">轴向映射与默认参数</span>
@@ -5720,7 +5663,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
           </div>
           <div class="grid2" style="margin-top:9px">
             <div>
-              <label class="f" for="pageOrigin">原点位置（四角）</label>
+              <label class="f" for="pageOrigin">📍 原点位置（四角）</label>
               <select id="pageOrigin">
                 <option value="top_left" selected>左上角 (top_left)</option>
                 <option value="top_right">右上角 (top_right)</option>
@@ -5729,7 +5672,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
               </select>
             </div>
             <div>
-              <label class="f" for="originReference">原点参照基准</label>
+              <label class="f" for="originReference">🎯 原点参照基准</label>
               <select id="originReference">
                 <option value="page" selected>页面边界四角 (page)</option>
                 <option value="ink_bounds">字边界四角 (ink_bounds)</option>
@@ -5754,87 +5697,97 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   </div>
 </div>
 <main class="workspace" id="viewConvert">
+  <button id="previewRestore" type="button" class="btn ghost" aria-controls="results" hidden>展开预览</button>
   <section class="panel form">
     <div class="form-body">
-    <div class="modebar modebar-top">
+    <div class="modebar modebar-top" role="group" aria-label="输入方式">
       <button class="modetab active" data-mode="pdf" type="button">PDF / DOCX 混合转换</button>
       <button class="modetab" data-mode="text" type="button">手动输入文字</button>
     </div>
-    <button class="acc-head on" id="accConvertHead" type="button" aria-expanded="true"><span class="acc-t">转换设置</span><span class="acc-sub">文档 · 字库 · 参数 · 过滤 · 输出</span></button>
-    <div class="step active" id="step1" role="tabpanel">
+    <div class="acc-head" id="accConvertHead">
+      <span class="acc-t">转换设置</span>
+      <nav class="section-nav" aria-label="设置快捷定位">
+        <button type="button" data-step="step1" id="jumpSource">文档</button>
+        <button type="button" data-step="step2">字库</button>
+        <button type="button" data-step="step3">参数</button>
+        <button type="button" data-step="step4">过滤</button>
+        <button type="button" data-step="step5">输出</button>
+        <button type="button" id="jumpPreview">预览</button>
+      </nav>
+    </div>
+    <div class="step" id="step1">
 
     <div id="pdfSourceBlock">
       <h2 class="sec"><span class="step">1</span>选择源文档</h2>
       <div class="drop" id="drop">
-        <input type="file" id="pdfFile" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx">
+        <input type="file" id="pdfFile" aria-label="选择 PDF 或 DOCX 文件" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx">
         <div class="big"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg></div>
         <b>点击或拖拽 PDF / DOCX 文件到此处</b>
-        <small id="fileLabel">尚未选择文件</small>
+        <small id="fileLabel" aria-live="polite">尚未选择文件</small>
       </div>
       <div class="row">
         <button class="btn ghost" id="useSample" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg>加载内置示例 PDF</button>
       </div>
-      <div class="hint">示例文件：samples/demo_mixed_report.pdf（3 页，含流程图 / 表格 / 公式 / 嵌入图）。<br>
-      上传 Word 文档（.docx）会先自动渲染成标准 A4 PDF，再走完全相同的转换流程；旧版 .doc 请先另存为 .docx。</div>
+      <div class="hint">示例含流程图、表格、公式和图片。Word 文档会先转成 A4 PDF，旧版 .doc 请先另存为 .docx。</div>
     </div>
 
     </div>
-    <div class="step" id="stepText" style="display:none">
+    <div class="step" id="stepText">
       <h2 class="sec"><span class="step">1</span>手动输入文字</h2>
-      <textarea id="editorText" placeholder="在此输入或粘贴任意文字，支持多段落、换行、中英数混合与符号…"></textarea>
+      <textarea id="editorText" aria-label="手写内容" placeholder="在此输入或粘贴任意文字，支持多段落、换行、中英数混合与符号…"></textarea>
       <div class="row">
         <button class="btn ghost" id="fillSampleText" type="button">填入示例文本</button>
         <button class="btn ghost" id="clearText" type="button">清空</button>
       </div>
       <div class="hint" id="textStats">0 字 · 0 行</div>
       <div class="grid2">
-        <div><label class="f">字号 (mm)</label><input type="number" id="fontSize" value="5.5" step="0.1" min="1"></div>
-        <div><label class="f">行距倍率</label><input type="number" id="lineSpacing" value="1.6" step="0.05" min="0.8"></div>
+        <div><label class="f" for="fontSize">🔠 字号 (mm)</label><input type="number" id="fontSize" value="5.5" step="0.1" min="1"></div>
+        <div><label class="f" for="lineSpacing">↕️ 行距倍率</label><input type="number" id="lineSpacing" value="1.6" step="0.05" min="0.8"></div>
       </div>
       <div class="grid2">
-        <div><label class="f">对齐方式</label>
+        <div><label class="f" for="align">↔️ 对齐方式</label>
           <select id="align"><option value="left" selected>左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select>
         </div>
-        <div><label class="f">纸张</label>
+        <div><label class="f" for="paperSize">📄 纸张</label>
           <select id="paperSize"><option value="210x297" selected>A4 210×297</option><option value="148x210">A5 148×210</option><option value="216x279">Letter 216×279</option></select>
         </div>
       </div>
       <div class="grid2">
-        <div><label class="f">左边距 (mm)</label><input type="number" id="marginLeft" value="15" step="1" min="0"></div>
-        <div><label class="f">右边距 (mm)</label><input type="number" id="marginRight" value="15" step="1" min="0"></div>
-        <div><label class="f">上边距 (mm)</label><input type="number" id="marginTop" value="15" step="1" min="0"></div>
-        <div><label class="f">下边距 (mm)</label><input type="number" id="marginBottom" value="15" step="1" min="0"></div>
+        <div><label class="f" for="marginLeft">📏 左边距 (mm)</label><input type="number" id="marginLeft" value="15" step="1" min="0"></div>
+        <div><label class="f" for="marginRight">📏 右边距 (mm)</label><input type="number" id="marginRight" value="15" step="1" min="0"></div>
+        <div><label class="f" for="marginTop">📏 上边距 (mm)</label><input type="number" id="marginTop" value="15" step="1" min="0"></div>
+        <div><label class="f" for="marginBottom">📏 下边距 (mm)</label><input type="number" id="marginBottom" value="15" step="1" min="0"></div>
       </div>
       <label class="chk" style="margin-top:9px"><input type="checkbox" id="drawRuledLines"> 绘制横格线</label>
     </div>
-    <div class="step" id="step2" role="tabpanel">
+    <div class="step" id="step2">
     <h2 class="sec"><span class="step">2</span>手写字库</h2>
-    <label class="f">搜索字库</label>
+    <label class="f" for="fontSearch">🔍 搜索字库</label>
     <input type="text" id="fontSearch" placeholder="输入关键词筛选，例如 如果梦 / 真迹 / xiongzai">
-    <label class="f">选择字库（默认推荐第 1 名）</label>
+    <label class="f" for="fontSelect">✒️ 选择字库（默认推荐第 1 名）</label>
     <select id="fontSelect"></select>
     <div class="fontinfo" id="fontInfo">正在读取字库清单…</div>
 
     </div>
-    <div class="step" id="step3" role="tabpanel">
+    <div class="step" id="step3">
     <h2 class="sec"><span class="step">3</span>书写参数</h2>
-    <label class="f">手写自然抖动 <b id="jitterVal">0.35</b></label>
+    <label class="f">〰️ 手写自然抖动 <b id="jitterVal">0.35</b></label>
     <input type="range" id="jitter" min="0" max="1" step="0.01" value="0.35">
-    <label class="f">字距倍率 <b id="charSpacingVal">1.15</b></label>
+    <label class="f">↔️ 字距倍率 <b id="charSpacingVal">1.15</b></label>
     <input type="range" id="charSpacing" min="0.80" max="1.60" step="0.01" value="1.15">
     <div class="hint">放宽汉字间距；若超过行宽会自动回调，绝不压出表格 / 流程图框。</div>
-    <label class="f">汉字最小步进（em 比例） <b id="cjkMinVal">0.85</b></label>
+    <label class="f">🀄 汉字最小步进（em 比例） <b id="cjkMinVal">0.85</b></label>
     <input type="range" id="cjkMin" min="0.50" max="1.20" step="0.01" value="0.85">
 
     </div>
-    <div class="step" id="step4" role="tabpanel">
+    <div class="step" id="step4">
     <h2 class="sec">文本过滤</h2>
     <div id="pdfFilterBlock">
       <div class="switch"><span>去除虚线框</span><label class="toggle"><input type="checkbox" id="removeDashed" checked><span></span></label></div>
       <div class="switch"><span>去除浅底纹</span><label class="toggle"><input type="checkbox" id="removeLight" checked><span></span></label></div>
       <div class="switch"><span>去除页脚</span><label class="toggle"><input type="checkbox" id="removeFooter" checked><span></span></label></div>
       <div class="switch"><span>移除留白占位符</span><label class="toggle"><input type="checkbox" id="removePlaceholders"><span></span></label></div>
-      <label class="f">页码范围（留空 = 全部）</label>
+      <label class="f" for="pages">📑 页码范围（留空 = 全部）</label>
       <input type="text" id="pages" placeholder="例如 1,2 或 1-3">
 
       <h2 class="sec passive">✍ 手动补字 / 填空标注</h2>
@@ -5849,15 +5802,15 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 
 
     </div>
-    <div class="step" id="step5" role="tabpanel">
+    <div class="step" id="step5">
     <h2 class="sec"><span class="step">4</span>GRBL Z 轴与速度参数</h2>
     <div class="grid2">
-      <div><label class="f">z_up (mm)</label><input type="number" id="zUp" value="0" step="0.1"></div>
-      <div><label class="f">z_down (mm)</label><input type="number" id="zDown" value="2" step="0.1"></div>
-      <div><label class="f">z_speed (mm/min)</label><input type="number" id="zSpeed" value="5000" step="100"></div>
-      <div><label class="f">feed_rate (mm/min)</label><input type="number" id="feedRate" value="3000" step="100"></div>
-      <div><label class="f">rapid_rate (mm/min)</label><input type="number" id="rapidRate" value="6000" step="100"></div>
-      <div><label class="f">dwell_down (s)</label><input type="number" id="dwellDown" value="0.06" step="0.01"></div>
+      <div><label class="f" for="zUp">🖊️ z_up (mm)</label><input type="number" id="zUp" value="0" step="0.1"></div>
+      <div><label class="f" for="zDown">⬇️ z_down (mm)</label><input type="number" id="zDown" value="2" step="0.1"></div>
+      <div><label class="f" for="zSpeed">⚡ z_speed (mm/min)</label><input type="number" id="zSpeed" value="5000" step="100"></div>
+      <div><label class="f" for="feedRate">🏃 feed_rate (mm/min)</label><input type="number" id="feedRate" value="3000" step="100"></div>
+      <div><label class="f" for="rapidRate">🚀 rapid_rate (mm/min)</label><input type="number" id="rapidRate" value="6000" step="100"></div>
+      <div><label class="f" for="dwellDown">⏱️ dwell_down (s)</label><input type="number" id="dwellDown" value="0.06" step="0.01"></div>
     </div>
     <div class="presetbar" id="leftSpeedPresets">
       <span class="presetlabel">一键速度预设：</span>
@@ -5937,30 +5890,49 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     <button class="btn ghost big" id="calibrate" type="button" style="margin-top:9px">生成 Z 轴校准卡</button>
     <div class="hint">转换在本地完成，不会上传到任何服务器；3 页通常需要数秒。</div>
     </div>
-    <button class="acc-head on" id="accPreviewHead" type="button" aria-expanded="true"><span class="acc-t">预览与信息</span><span class="acc-sub">页面 · 视图 · 缩放 · 统计</span></button>
+    </div>
+  </section>
+
+  <section class="panel results" id="results" aria-label="预览与信息">
+    <div class="acc-head" id="accPreviewHead">
+      <span class="acc-t" id="previewTitle">预览与信息</span>
+      <button type="button" id="scaleToggle" class="btn ghost" aria-controls="scaleBar" aria-expanded="false">输出比例 <b id="outputPct">100%</b></button>
+      <div class="actions" id="pageActions"></div>
+      <button type="button" id="previewCollapse" class="btn ghost sm" aria-label="折叠预览" aria-controls="results">折叠</button>
+    </div>
+    <div class="scalebar" id="scaleBar" hidden>
+      <label for="contentScalePct" class="sclabel">输出比例 (%)</label>
+          <input type="number" id="contentScalePct" value="100" step="1" min="1" title="整页内容等比例缩放百分比，修改后立即重算 G-code 与预览">
+          <input type="range" id="contentScaleRange" aria-label="输出比例滑块" min="10" max="250" step="1" value="100">
+          <button class="btn ghost" type="button" data-scale-preset="50">50%</button>
+          <button class="btn ghost" type="button" data-scale-preset="75">75%</button>
+          <button class="btn ghost" type="button" data-scale-preset="100">100%</button>
+          <button class="btn ghost" type="button" data-scale-preset="125">125%</button>
+          <button class="btn ghost" type="button" data-scale-preset="150">150%</button>
+      <small>调整后会重新生成 G-code</small>
+    </div>
     <div class="side-rail" id="sideRail">
-        <div class="pagebar">
-          <div class="tabs" id="pageTabs"></div>
-          <div class="badges" id="pageBadges"></div>
-        </div>
+      <div class="preview-nav">
+        <div class="tabs" id="pageTabs"></div>
         <div class="viewtabs" id="viewTabs">
           <button class="viewtab active" data-view="paper">纸面成稿图</button>
           <button class="viewtab" data-view="overlay">原 PDF 叠合图</button>
           <button class="viewtab" data-view="toolpath">刀路诊断图</button>
           <button class="viewtab" data-view="html">交互式书写回放</button>
         </div>
-        <div class="scalebar" id="scaleBar">
-          <span class="sclabel">📐 整页等比例缩放 (%)</span>
-          <input type="number" id="contentScalePct" value="100" step="1" min="1" title="整页内容等比例缩放百分比，修改后立即重算 G-code 与预览">
-          <input type="range" id="contentScaleRange" min="10" max="250" step="1" value="100">
-          <button class="btn ghost" type="button" data-scale-preset="50">50%</button>
-          <button class="btn ghost" type="button" data-scale-preset="75">75%</button>
-          <button class="btn ghost" type="button" data-scale-preset="100">100%</button>
-          <button class="btn ghost" type="button" data-scale-preset="125">125%</button>
-          <button class="btn ghost" type="button" data-scale-preset="150">150%</button>
-          <span class="vzoom-hint" id="vzoomHint" title="在预览上滚动鼠标滚轮缩放；双击空白处恢复 100%">🖱 滚轮缩放 · 双击复位 <b id="vzoomPct">100%</b></span>
+      </div>
+      <div class="preview-tools">
+        <div class="badges" id="pageBadges"></div>
+        <button type="button" class="btn ghost" id="editToggle" aria-controls="elemPanel" aria-expanded="false" hidden>元素编辑</button>
+        <button type="button" class="btn ghost" id="statsToggle" aria-controls="statgrid" aria-expanded="false">页面统计</button>
+        <div class="zoom-controls" role="group" aria-label="预览缩放" title="鼠标滚轮缩放，双击画布空白处复位。仅改变显示大小">
+          预览
+          <button class="btn ghost" type="button" id="vzoomOut" aria-label="缩小预览">−</button>
+          <button class="btn ghost" type="button" id="vzoomReset" title="恢复适合窗口的大小" aria-label="重置预览缩放"><b id="vzoomPct">100%</b></button>
+          <button class="btn ghost" type="button" id="vzoomIn" aria-label="放大预览">+</button>
         </div>
-        <div class="elemtoolbar" id="elemPanel" style="display:none">
+      </div>
+        <div class="elemtoolbar" id="elemPanel" hidden>
           <div class="etrow">
             <button class="btn ghost primary" id="elemPickToggle" type="button" aria-pressed="true">🧩 框选拖拽元素：开</button>
             <div class="etinfo" id="elemActiveInfo">空白处拉框批量多选，或按住 Shift/Ctrl 点击多选；拖动框内平移，拖动四角手柄等比例缩放。</div>
@@ -5989,25 +5961,9 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
             <label class="chk" title="勾选时以选区联合框左上角为锚点同步放大间距，避免多行放大后重叠；取消勾选时每个元素在各自原地缩放"><input type="checkbox" id="elemBatchGroupAnchor" checked> 整体间距联动</label>
           </div>
         </div>
-        <div class="statgrid" id="statgrid"></div>
-        <div class="actions" id="pageActions"></div>
-      </div>
+      <div class="statgrid" id="statgrid" hidden></div>
     </div>
-  </section>
-
-  <section class="panel results" id="results">
-    <div class="convert-progress main" id="cpMain" aria-live="polite">
-      <div class="cp-head"><span>PDF / DOCX → 单线手写体 → G-code 预览</span><span class="pct" id="cpMainPct">0.0%</span></div>
-      <div class="cp-bar"><div id="cpMainFill"></div></div>
-      <div class="cp-meta">
-        <span class="stage" id="cpMainStage">等待开始…</span>
-        <span class="page" id="cpMainPage">—</span>
-        <span class="time" id="cpMainTime">已用 0.0s</span>
-      </div>
-    </div>
-
-
-
+    <div class="msg" id="msg" role="status"></div>
     <div class="empty" id="empty">
       <div class="glyph"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></div>
       <h3>等待生成</h3>
@@ -6015,9 +5971,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       每页会产出纸面成稿图、原 PDF 叠合图、刀路诊断图与可交互的书写回放。</p>
     </div>
     <div id="content" style="display:none">
-      <div id="msg" class="msg"></div>
-              <div class="viewbox" id="viewbox"></div>
-
+      <div class="viewbox" id="viewbox"></div>
     </div>
     <div class="loading" id="loading" style="display:none">
       <div class="spinner"></div>
@@ -6037,16 +5991,16 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     <div class="devgrid">
       <div class="devcol">
         <h3>串口连接</h3>
-        <label class="f" title="USB / CH340 自动置顶；mock:grbl 为无硬件仿真">串口设备</label>
+        <label class="f" title="USB / CH340 自动置顶；mock:grbl 为无硬件仿真">🔌 串口设备</label>
         <div class="row">
           <select id="devPort"></select>
           <button class="btn ghost" id="devRefresh" type="button" title="刷新串口列表">⟳ 刷新</button>
         </div>
         <div class="grid2">
-          <div><label class="f">波特率</label>
+          <div><label class="f" for="devBaud">🔢 波特率</label>
             <select id="devBaud"><option>115200</option><option>250000</option><option>57600</option><option>9600</option></select>
           </div>
-          <div><label class="f">仿真行延时 (s)</label>
+          <div><label class="f" for="devMockDelay">⏳ 仿真行延时 (s)</label>
             <input type="number" id="devMockDelay" value="0.002" step="0.001" min="0" max="1">
           </div>
         </div>
@@ -6058,10 +6012,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 
         <h3>点动对零</h3>
         <div class="grid2">
-          <div><label class="f">XY 步长 (mm)</label>
+          <div><label class="f" for="devStepXY">↔️ XY 步长 (mm)</label>
             <select id="devStepXY"><option>0.5</option><option selected>1</option><option>5</option><option>10</option><option>25</option></select>
           </div>
-          <div><label class="f">Z 步长 (mm)</label>
+          <div><label class="f" for="devStepZ">⬆️ Z 步长 (mm)</label>
             <select id="devStepZ"><option>0.2</option><option selected>0.5</option><option>1</option><option>2</option></select>
           </div>
         </div>
@@ -6118,7 +6072,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
         <div class="hint">急停会写入 GRBL Soft Reset (0x18)，随后自动 $X 解锁并抬笔。换纸后请确认纸张已固定再继续。</div>
         <h3>串口收发日志</h3>
         <div class="devlog" id="devLog"><div class="ln">尚未连接。</div></div>
-        <label class="f">手动发送单行 G-code</label>
+        <label class="f">⌨️ 手动发送单行 G-code</label>
         <div class="row">
           <input type="text" id="devCommand" placeholder="例如 G0 Z5 / $X / ?">
           <button class="btn ghost" id="devSendCmd" type="button">发送</button>
@@ -6143,11 +6097,11 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
           <div class="hint">所有速度字段都<b>不设任何上下限</b>，也不强制 rapid_rate ≥ feed_rate；
             仅要求是有限正数。点击【立即应用速度】后，下一行 G-code 立刻使用新 F 值（运行中同样生效）。</div>
           <div class="speedgrid">
-            <div><label class="f">绘制速度 feed_rate</label><input type="number" id="spFeed" value="3000" step="100" placeholder="任意正数"></div>
-            <div><label class="f">空跑速度 rapid_rate</label><input type="number" id="spRapid" value="6000" step="100" placeholder="任意正数"></div>
-            <div><label class="f">Z 轴速度 z_speed</label><input type="number" id="spZ" value="5000" step="100" placeholder="任意正数"></div>
-            <div><label class="f">点动速度 jog_speed</label><input type="number" id="spJog" value="6000" step="100" placeholder="任意正数"></div>
-            <div><label class="f">实时倍率 speed_scale</label><input type="number" id="spScale" value="1.0" step="0.1" placeholder="任意正数"></div>
+            <div><label class="f" for="spFeed">🏃 绘制速度 feed_rate</label><input type="number" id="spFeed" value="3000" step="100" placeholder="任意正数"></div>
+            <div><label class="f" for="spRapid">🚀 空跑速度 rapid_rate</label><input type="number" id="spRapid" value="6000" step="100" placeholder="任意正数"></div>
+            <div><label class="f" for="spZ">⚡ Z 轴速度 z_speed</label><input type="number" id="spZ" value="5000" step="100" placeholder="任意正数"></div>
+            <div><label class="f" for="spJog">🐢 点动速度 jog_speed</label><input type="number" id="spJog" value="6000" step="100" placeholder="任意正数"></div>
+            <div><label class="f" for="spScale">🎚️ 实时倍率 speed_scale</label><input type="number" id="spScale" value="1.0" step="0.1" placeholder="任意正数"></div>
           </div>
           <div class="presetbar" id="liveSpeedPresets">
             <span class="presetlabel">一键速度预设：</span>
@@ -6169,7 +6123,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       </div>
 
         <div class="devcol live-col" id="liveStrip" aria-label="实时写字进度">
-          <h3><span class="live-dot" id="liveStripDot"></span>实时写字进度<span class="live-strip-hint">每 1.2 s 刷新</span></h3>
+          <h3><span class="live-dot" id="liveStripDot"></span>实时写字进度<span class="live-strip-hint" id="liveStripHint">发送后自动开始</span></h3>
           <div class="live-strip-msg" id="liveStripMsg">未开始 · 发送后自动回放</div>
           <div class="live-strip-body" id="liveBox"></div>
         </div>
@@ -6178,12 +6132,25 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 </aside>
 <footer class="statusbar">
   <span class="sb-item"><span class="sb-dot"></span>本地服务 · 127.0.0.1</span>
-  <span class="sb-item">字库 <b>374</b></span>
+  <span class="sb-item">字库 <b id="fontCount">—</b></span>
   <span class="sb-item">预览由 .gcode 反解析</span>
-  <span class="sb-right"><span class="sb-item">零 CDN · 离线可用</span><span class="sb-item">v1.0</span></span>
+  <span class="sb-right"><span class="sb-item">离线可用</span></span>
 </footer>
 </div>
 
+<div class="msg" id="errorNotice">
+  <span role="alert" id="errorText"></span>
+  <button type="button" class="btn ghost icon" aria-label="关闭提示" id="errorClose">×</button>
+</div>
+<div class="convert-progress main" id="cpMain" aria-live="polite">
+  <div class="cp-head"><span>正在生成仿真预览</span><span class="pct" id="cpMainPct">0.0%</span></div>
+  <div class="cp-bar"><div id="cpMainFill"></div></div>
+  <div class="cp-meta">
+    <span class="stage" id="cpMainStage">等待开始…</span>
+    <span class="page" id="cpMainPage">—</span>
+    <span class="time" id="cpMainTime">已用 0.0s</span>
+  </div>
+</div>
 <div class="float-pad" id="floatPad" role="group" aria-label="急停、暂停与继续">
   <div class="fp-head" id="fpHead" title="按住可拖到任意位置">
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></svg>
@@ -6206,8 +6173,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   let CONVERT_BUSY = false, CONVERT_TASK_ID = "";
   let MODE = "pdf";
   let OVERLAYS = [], ACTIVE_OVERLAY = 0, MACHINE_PROFILE = null;
-  let LIVE_JOB_ID = "", LIVE_PAGE = null, LIVE_TRACE = null, LIVE_TIMER = 0, LIVE_ON = false;
+  let LIVE_JOB_ID = "", LIVE_PAGE = null, LIVE_TRACE = null, LIVE_ON = false;
   let LIVE_FETCHING = false, LIVE_IMAGE = null, LIVE_IMAGE_URL = "";
+  let LIVE_ERROR = "", LIVE_ERRORS = 0, LIVE_EPOCH = 0, LIVE_STOPPED = false, LIVE_FOLLOW = false;
+  let LIVE_POLL_TIMER = 0, LIVE_RESIZE_OBS = null, LIVE_REDRAW_RAF = 0;
   const SPEED_PRESETS = {
     fine:     {feed: 1500, rapid: 3000},
     standard: {feed: 3000, rapid: 6000},
@@ -6236,12 +6205,66 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     });
   }
 
-  function setMsg(text, kind){
-    const el = $('msg');
-    el.className = "msg" + (kind ? " " + kind : "");
-    el.textContent = text || "";
-    if (!text) el.className = "msg";
+  function clearError(){
+    $('errorNotice').className = 'msg';
+    $('errorText').textContent = '';
   }
+  $('errorClose').addEventListener('click', clearError);
+
+  function setMsg(text, kind){
+    if (!text) clearError();
+    $('msg').className = kind === 'ok' ? 'msg ok' : 'msg';
+    $('msg').textContent = kind === 'ok' ? text : '';
+    if (kind === 'err'){
+      $('errorNotice').className = 'msg err';
+      $('errorText').textContent = text;
+    }
+  }
+
+  function goToStep(id){
+    const step = $(id);
+    step.tabIndex = -1;
+    step.focus({preventScroll:true});
+    step.scrollIntoView({block:'start'});
+  }
+  document.querySelectorAll('[data-step]').forEach(btn => {
+    btn.addEventListener('click', () => goToStep(btn.dataset.step));
+  });
+
+  function setCollapsed(collapsed){
+    $('viewConvert').classList.toggle('preview-collapsed', collapsed);
+    $('results').classList.toggle('collapsed', collapsed);
+    $('previewRestore').hidden = !collapsed;
+    try { localStorage.setItem('hybridPreviewCollapsed', collapsed ? '1' : '0'); } catch (_) {}
+  }
+
+  function showPreview(){
+    setCollapsed(false);
+    if (matchMedia('(max-width:940px), (max-height:540px)').matches){
+      $('results').scrollIntoView({block:'start'});
+    }
+  }
+  $('previewCollapse').addEventListener('click', () => {
+    setCollapsed(true);
+    $('previewRestore').focus({preventScroll:true});
+  });
+  $('previewRestore').addEventListener('click', () => {
+    showPreview();
+    $('previewCollapse').focus({preventScroll:true});
+  });
+  $('jumpPreview').addEventListener('click', showPreview);
+  try { setCollapsed(localStorage.getItem('hybridPreviewCollapsed') === '1'); } catch (_) {}
+
+  function setTool(btn, open){
+    $(btn.getAttribute('aria-controls')).hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+  }
+  const previewTools = [$('scaleToggle'), $('editToggle'), $('statsToggle')];
+  previewTools.forEach(btn => btn.addEventListener('click', () => {
+    const opening = btn.getAttribute('aria-expanded') === 'false';
+    previewTools.forEach(other => setTool(other, other === btn && opening));
+    $('sideRail').scrollTop = 0;
+  }));
 
   function filteredFonts(){
     const q = $('fontSearch').value.trim().toLowerCase();
@@ -6251,7 +6274,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 
   function renderFontOptions(){
     const select = $('fontSelect');
-    const current = select.value;
+    const current = select.value || select.dataset.lastFont;
     const list = filteredFonts();
     select.innerHTML = "";
     list.forEach((f) => {
@@ -6267,7 +6290,11 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   }
 
   function updateFontInfo(){
-    const f = FONTS.find((item) => item.file === $('fontSelect').value);
+    const select = $('fontSelect');
+    const f = FONTS.find((item) => item.file === select.value);
+    select.disabled = !f;
+    select.title = f ? f.name : '';
+    if (f) select.dataset.lastFont = f.file;
     if (!f){ $('fontInfo').textContent = "没有匹配的字库"; return; }
     $('fontInfo').textContent = "字形 " + f.glyph_count + " · 常用汉字 " + f.cjk_common_count +
       " · ASCII " + f.ascii_coverage + "/" + f.ascii_total + " · 符号 " +
@@ -6299,6 +6326,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   function setContentScalePct(pct, triggerRemap){
     if (!Number.isFinite(pct) || pct <= 0) return;
     const rounded = Math.round(pct * 100) / 100;
+    $('outputPct').textContent = rounded + '%';
     if ($('contentScalePct') && document.activeElement !== $('contentScalePct')){
       $('contentScalePct').value = String(rounded);
     }
@@ -6471,29 +6499,29 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   }
 
   function setMode(mode){
+    if (mode !== MODE) markPreviousResult();
     MODE = mode === "text" ? "text" : "pdf";
     document.querySelectorAll('.modetab').forEach(function(btn){
       btn.classList.toggle('active', btn.dataset.mode === MODE);
+      btn.setAttribute('aria-pressed', String(btn.dataset.mode === MODE));
     });
-    var fb = document.querySelector('.form-body');
-    if (fb) fb.classList.toggle('text-mode', MODE === 'text');
-    var srcBlock = $('pdfSourceBlock'), filtBlock = $('pdfFilterBlock'), txtMode = $('textMode');
-    if (srcBlock) srcBlock.style.display = 'block';
-    if (filtBlock) filtBlock.style.display = 'block';
-    if (txtMode) txtMode.style.display = 'block';
+    document.querySelector('.form-body').classList.toggle('text-mode', MODE === 'text');
+    $('jumpSource').dataset.step = MODE === 'text' ? 'stepText' : 'step1';
+    $('jumpSource').textContent = MODE === 'text' ? '文字' : '文档';
+    clearError();
     $('generate').textContent = MODE === 'text' ? '✍ 生成手写文字并预览' : '⚙ 生成并仿真预览';
     // 原样直打只适用于 PDF / DOCX 导入：文字模式下隐藏工具栏按钮。
     var tbDirect = $('tbDirectPrint');
     if (tbDirect){
-      tbDirect.style.display = MODE === 'text' ? 'none' : '';
+      tbDirect.hidden = MODE === 'text';
       tbDirect.disabled = CONVERT_BUSY || MODE === 'text';
     }
     const h3 = $('empty').querySelector('h3');
     const p = $('empty').querySelector('p');
-    if (h3) h3.textContent = MODE === 'text' ? '等待手动文字排版' : '等待生成';
-    if (p) p.innerHTML = MODE === 'text'
-      ? '在左侧输入或粘贴任意文字，选择字库与排版参数后点击“生成手写文字并预览”。<br>每页同样产出 SVG / G-code / 纸面图 / 刀路图 / 动态回放。'
-      : '上传 PDF / DOCX 或加载内置示例，选择字库与参数后点击“生成并仿真预览”。<br>每页会产出纸面成稿图、原 PDF 叠合图、刀路诊断图与可交互的书写回放。';
+    if (h3) h3.textContent = MODE === 'text' ? '输入文字后生成预览' : '文档预览';
+    if (p) p.textContent = MODE === 'text'
+      ? '输入或粘贴文字，选择字库和排版参数，再点击「生成预览」。'
+      : '可直接使用内置示例，或导入自己的 PDF / DOCX。生成后可查看纸面效果、回放书写过程并下载 G-code。';
     updateTextStats();
   }
 
@@ -6619,6 +6647,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     try {
       const data = await api('/api/fonts');
       FONTS = data.fonts || [];
+      $('fontCount').textContent = FONTS.length;
       DEFAULT_FONT = data.default || (FONTS[0] && FONTS[0].file) || "";
       $('fontInfo').textContent = "已载入 " + FONTS.length + " 个手写字库";
       renderFontOptions();
@@ -6627,8 +6656,15 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     }
   }
 
+  function markPreviousResult(){
+    if (selected.length) $('previewTitle').textContent = '上次生成结果';
+  }
+
   function setSample(flag){
+    markPreviousResult();
     usingSample = flag;
+    $('fileLabel').classList.remove('invalid');
+    clearError();
     if (flag){
       uploadFile = null;
       $('pdfFile').value = "";
@@ -6644,6 +6680,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   function pickDocument(file){
     if (!file) return false;
     const name = file.name || "";
+    setMode('pdf');
+    setSample(false);
+    uploadFile = null;
+    $('fileLabel').classList.add('invalid');
     if (/\.doc$/i.test(name)){
       $('fileLabel').textContent = "暂不支持旧版 .doc：请在 Word/WPS 中另存为 .docx 或 .pdf 后重试";
       setMsg("已拒绝 .doc 文件：" + name + "，请另存为 .docx 或 .pdf", "err");
@@ -6655,7 +6695,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       return false;
     }
     uploadFile = file;
-    usingSample = false;
+    $('fileLabel').classList.remove('invalid');
     const tag = /\.docx$/i.test(name) ? " · DOCX 将自动转为 PDF" : "";
     $('fileLabel').textContent = name + tag + "  (" + (file.size/1024).toFixed(0) + " KB)";
     $('useSample').classList.remove('primary');
@@ -6663,7 +6703,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   }
 
   $('pdfFile').addEventListener('change', function(){
-    if (this.files && this.files[0]) pickDocument(this.files[0]);
+    if (this.files && this.files[0]){
+      pickDocument(this.files[0]);
+      goToStep('step1');
+    }
   });
   const drop = $('drop');
   ['dragenter','dragover'].forEach((name) => drop.addEventListener(name, (event) => {
@@ -6674,21 +6717,34 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   }));
   drop.addEventListener('drop', (event) => {
     const file = event.dataTransfer.files && event.dataTransfer.files[0];
-    if (file) pickDocument(file);
+    if (file && !CONVERT_BUSY) pickDocument(file);
   });
-  $('useSample').addEventListener('click', () => setSample(true));
-  $('fontSearch').addEventListener('input', renderFontOptions);
+  $('useSample').addEventListener('click', () => {
+    setMode('pdf');
+    setSample(true);
+  });
+  $('fontSearch').addEventListener('input', () => { clearError(); renderFontOptions(); });
   $('fontSelect').addEventListener('change', updateFontInfo);
   $('jitter').addEventListener('input', () => { $('jitterVal').textContent = $('jitter').value; });
   $('charSpacing').addEventListener('input', () => { $('charSpacingVal').textContent = $('charSpacing').value; });
   $('cjkMin').addEventListener('input', () => { $('cjkMinVal').textContent = $('cjkMin').value; });
 
   document.querySelectorAll('.modetab').forEach(function(btn){
-    btn.addEventListener('click', function(){ setMode(btn.dataset.mode); });
+    btn.addEventListener('click', function(){
+      if (MODE === btn.dataset.mode) return;
+      setMode(btn.dataset.mode);
+      goToStep($('jumpSource').dataset.step);
+    });
   });
-  $('editorText').addEventListener('input', updateTextStats);
+  $('editorText').addEventListener('input', () => {
+    clearError();
+    markPreviousResult();
+    updateTextStats();
+  });
   $('fontSize').addEventListener('input', updateTextStats);
   $('fillSampleText').addEventListener('click', function(){
+    clearError();
+    markPreviousResult();
     $('editorText').value =
       "工业机器人关节结构与示教操作实验\n\n" +
       "一、实验目的\n掌握六自由度工业机器人关节坐标系的定义，熟悉示教器 DEADMAN 使能开关、COORD 坐标系切换与 SHIFT 组合键的操作流程。\n\n" +
@@ -6697,7 +6753,9 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     updateTextStats();
   });
   $('clearText').addEventListener('click', function(){
-    $('editorText').value = ""; updateTextStats();
+    $('editorText').value = "";
+    markPreviousResult();
+    updateTextStats();
   });
   $('flipX').addEventListener('change', syncAxes);
   $('flipY').addEventListener('change', syncAxes);
@@ -6783,9 +6841,27 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     return true;
   }, false);
   window.addEventListener('resize', function(){
-    if (viewName === 'live') drawLiveTrace();
-    else if (selected.length) fitPaperStage();
+    scheduleLiveRedraw();
   });
+  function onLiveVisibilityChange(){
+    if (!LIVE_ON) return;
+    if (isDeviceLiveVisible()){
+      // 隐藏期间暂停轮询，回来立即补一次，再按真实状态恢复。
+      stopLivePolling();
+      refreshLiveTrace().then(scheduleLivePolling);
+    } else {
+      stopLivePolling();
+      updateLiveHud();
+      updateLiveStatus();
+    }
+  }
+  const viewDeviceEl = $('viewDevice');
+  if (viewDeviceEl && window.MutationObserver){
+    new MutationObserver(onLiveVisibilityChange)
+      .observe(viewDeviceEl, {attributes: true, attributeFilter: ['hidden']});
+  }
+  document.addEventListener('visibilitychange', onLiveVisibilityChange);
+  new ResizeObserver(fitPaperStage).observe($('viewbox'), {box:'border-box'});
 
   $('overlayAdd').addEventListener('click', function(){ addOverlay(); });
   $('overlayClear').addEventListener('click', function(){
@@ -6887,6 +6963,9 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     $('loading').style.display = flag ? 'flex' : 'none';
     $('generate').disabled = flag;
     $('calibrate').disabled = flag;
+    $('tbGenerate').disabled = flag;
+    $('tbDirectPrint').disabled = flag || MODE === 'text';
+    if ($('tbRenderImage')) $('tbRenderImage').disabled = flag;
   }
 
   function setConvertProgressVisible(visible){
@@ -6931,6 +7010,14 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   function showConvertBusy(flag){
     $('generate').disabled = flag;
     $('calibrate').disabled = flag;
+    const primary = $('tbGenerate');
+    primary.disabled = flag;
+    primary.setAttribute('aria-busy', String(flag));
+    primary.querySelector('.full-label').textContent = flag ? '正在生成…' : '生成并仿真预览';
+    primary.querySelector('.short-label').textContent = flag ? '生成中…' : '生成预览';
+    document.querySelectorAll('.modetab,#tbImport,#tbSample,#useSample,#pdfFile').forEach(el => {
+      el.disabled = flag;
+    });
     $('generate').textContent = flag
       ? '⏳ 正在转换…'
       : (MODE === 'text' ? '✍ 生成手写文字并预览' : '⚙ 生成并仿真预览');
@@ -6979,7 +7066,6 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       const targetIdx = parseInt(btn.dataset.page, 10);
       if (isNaN(targetIdx) || !selected[targetIdx]) return;
       pageIndex = targetIdx;
-      LIVE_JOB_ID = ""; LIVE_PAGE = null; LIVE_TRACE = null;
       if (selected[targetIdx].ready === false){
         ensurePageReady(targetIdx);
       } else {
@@ -6995,6 +7081,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       renderPage();
       return;
     }
+    const jobId = CURRENT_JOB;
     const pageNum = target.page;
     LAZY_ENSURING_PAGE = pageNum;
     refreshPageTabsOnly();
@@ -7004,6 +7091,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
         '/api/job/' + encodeURIComponent(CURRENT_JOB) + '/ensure_page/' + encodeURIComponent(pageNum),
         {method: 'POST'}
       );
+      if (jobId !== CURRENT_JOB) return;
       if (resp && resp.page && selected[targetIdx] && selected[targetIdx].page === pageNum){
         selected[targetIdx] = Object.assign({ready: true, status: 'ready'}, resp.page);
       }
@@ -7023,6 +7111,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
         refreshPageTabsOnly();
       }
     } catch (err){
+      if (jobId !== CURRENT_JOB) return;
       if (LAZY_ENSURING_PAGE === pageNum) LAZY_ENSURING_PAGE = null;
       setMsg("第 " + pageNum + " 页解析失败：" + ((err && err.message) ? err.message : String(err)), "err");
       refreshPageTabsOnly();
@@ -7075,26 +7164,32 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     }, 1500);
   }
 
-  async function pollConvertStatus(taskId){
+  async function pollConvertStatus(taskId, jobId){
     while (CONVERT_BUSY && CONVERT_TASK_ID === taskId){
       const data = await api('/api/convert_status/' + encodeURIComponent(taskId));
       renderConvertProgress(data);
       if (data.status === 'done'){
         stopLazyPagesPoll();
         const result = data.result || {};
-        selected = result.pages || [];
-        CURRENT_JOB = result.job || CURRENT_JOB;
+        if (!result.pages || !result.pages.length) throw new Error("没有生成任何页面");
+        selected = result.pages;
+        CURRENT_JOB = result.job || jobId;
+        LAZY_ENSURING_PAGE = null;
         CURRENT_JOB_KIND = result.kind || (MODE === 'text' ? 'text' : 'pdf');
         PAGE_ELEMENTS = [];
         ELEM_OVERRIDES = {};
         ELEM_SELECTED_ID = "";
         ELEM_SELECTED_IDS = [];
-        if (CURRENT_JOB_KIND === 'pdf'){
-          ELEM_PICK_MODE = true;
+        ELEM_PICK_MODE = CURRENT_JOB_KIND === 'pdf';
+        if (ELEM_PICK_MODE){
           BG_DRAG_MODE = false;
           BG_PICK_MODE = false;
         }
-        if (!selected.length) throw new Error("没有生成任何页面");
+        $('results').classList.add('ready');
+        $('previewTitle').textContent = '预览与信息';
+        window.__viewZoom.reset();
+        previewTools.forEach(btn => setTool(btn, false));
+        $('sideRail').scrollTop = 0;
         pageIndex = 0;
         viewName = "paper";
         $('empty').style.display = 'none';
@@ -7115,6 +7210,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
             " · " + (result.axis_status || axisStatus()), "ok");
         }
         renderPage();
+        if (!$('viewConvert').hidden) showPreview();
         if (PENDING_IMAGE_EXPORT && CURRENT_JOB && selected.length){
           PENDING_IMAGE_EXPORT = false;
           const firstPageNo = selected[0].page || 1;
@@ -7146,17 +7242,21 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     try {
       const data = await api(url, {method:'POST', body:body});
       CONVERT_TASK_ID = data.task_id;
-      CURRENT_JOB = data.job_id || "";
       renderConvertProgress({percent:0, current_page:0, total_pages:0,
         message: pendingMessage || "任务已排队，等待后台处理…", elapsed_sec:0});
-      await pollConvertStatus(CONVERT_TASK_ID);
+      await pollConvertStatus(CONVERT_TASK_ID, data.job_id);
     } catch (err) {
-      const reason = (err && err.message) ? err.message : String(err);
+      const detail = (err && err.message) ? err.message : String(err);
+      const reason = /^Failed to open file .*input\.pdf/i.test(detail)
+        ? "无法读取 PDF，请检查文件能否正常打开，或重新导出后再试。"
+        : detail;
       setConvertProgressError(true);
+      $('cpMain').classList.remove('on');
       ['cpLeft','cpMain'].forEach(function(prefix){
         $(prefix + 'Stage').textContent = '转换失败：' + reason;
       });
-      setMsg("生成失败：" + reason, "err");
+      markPreviousResult();
+      setMsg("生成失败：" + reason + (selected.length ? " 预览和下载仍为上次结果。" : ""), "err");
       $('empty').style.display = selected.length ? 'none' : 'flex';
       $('content').style.display = selected.length ? 'block' : 'none';
     } finally {
@@ -7169,6 +7269,19 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   }
 
   async function generate(opts){
+    if (CONVERT_BUSY) return;
+    if (window.setView) window.setView('convert');
+    if (MODE === 'pdf' && !usingSample && !uploadFile){
+      setMsg('请选择有效的 PDF / DOCX，或使用内置示例。', 'err');
+      goToStep('step1');
+      return;
+    }
+    if (!(opts && opts.directPrint) && FONTS.length && !$('fontSelect').value){
+      setMsg('没有匹配的字库，请修改搜索词或清空搜索。', 'err');
+      goToStep('step2');
+      $('fontSearch').focus({preventScroll:true});
+      return;
+    }
     PENDING_IMAGE_EXPORT = !!(opts && opts.imageOnly);
     if (MODE === 'text'){
       if (opts && opts.directPrint){
@@ -7178,6 +7291,8 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       }
       if (!($('editorText').value || '').trim()){
         PENDING_IMAGE_EXPORT = false;
+        goToStep('stepText');
+        $('editorText').focus({preventScroll:true});
         setMsg("请先在“手动输入文字”模式中输入要手写的内容。", "err");
         return;
       }
@@ -7342,8 +7457,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     const stage = box.querySelector('.paper-stage');
     if (!stage) return;
     const page = currentPaper();
-    const availableWidth = Math.max(180, (box.clientWidth || 820) - 32);
-    const availableHeight = Math.max(200, (box.clientHeight || 520) - 24);
+    const style = getComputedStyle(box);
+    const availableWidth = box.offsetWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const availableHeight = box.offsetHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    if (availableWidth <= 0 || availableHeight <= 0) return;
     const factor = Math.min(availableWidth / page.width_mm, availableHeight / page.height_mm);
     stage.style.width = Math.max(1, Math.round(page.width_mm * factor)) + "px";
     stage.style.height = Math.max(1, Math.round(page.height_mm * factor)) + "px";
@@ -7402,16 +7519,19 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       BG_STATE.offset_x_mm, BG_STATE.offset_y_mm);
     const translateX = g.centerX - m.rect.width / 2;
     const translateY = g.centerY - m.rect.height / 2;
-    bg.style.width = g.width.toFixed(3) + "px";
-    bg.style.height = g.height.toFixed(3) + "px";
+    // Drag math uses screen pixels. The background lives inside the zoomed paper.
+    const zoom = parseFloat(stage.style.zoom) || 1;
+    const px = value => (value / zoom).toFixed(3);
+    bg.style.width = px(g.width) + "px";
+    bg.style.height = px(g.height) + "px";
     bg.style.opacity = String(BG_STATE.opacity);
-    bg.style.transform = "translate(calc(-50% + " + translateX.toFixed(3) +
-      "px), calc(-50% + " + translateY.toFixed(3) + "px))";
+    bg.style.transform = "translate(calc(-50% + " + px(translateX) +
+      "px), calc(-50% + " + px(translateY) + "px))";
     if (box){
-      box.style.width = g.width.toFixed(3) + "px";
-      box.style.height = g.height.toFixed(3) + "px";
-      box.style.transform = "translate(calc(-50% + " + translateX.toFixed(3) +
-        "px), calc(-50% + " + translateY.toFixed(3) + "px))";
+      box.style.width = px(g.width) + "px";
+      box.style.height = px(g.height) + "px";
+      box.style.transform = "translate(calc(-50% + " + px(translateX) +
+        "px), calc(-50% + " + px(translateY) + "px))";
       box.style.display = "";
     }
   }
@@ -7855,7 +7975,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     const stats = page.stats;
     // badges
     const oob = stats.out_of_bounds_segments > 0;
-    const axis = stats.axis_status || axisStatus();
+    const mapping = [stats.flip_x && '翻转 X', stats.flip_y && '翻转 Y', stats.swap_xy && '交换 XY'].filter(Boolean).join(' · ');
     const ink = stats.ink_bounds || (page.generator_stats && page.generator_stats.ink_bounds) || {};
     const inkText = (ink && ink.width_mm !== undefined)
       ? "文字边界：" + Number(ink.width_mm).toFixed(1) + " × " + Number(ink.height_mm).toFixed(1) + " mm"
@@ -7870,10 +7990,8 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     }
     $('pageBadges').innerHTML =
       "<span class='badge'>" + page.width_mm.toFixed(0) + " × " + page.height_mm.toFixed(0) + " mm</span>" +
-      "<span class='badge ok'>" + inkText + "</span>" +
       "<span class='badge " + (oob ? "bad" : "ok") + "'>" + (oob ? "越界 " + stats.out_of_bounds_segments + " 段" : "边界正常") + "</span>" +
-      "<span class='badge'>抬笔 " + stats.pen_lift_count + " 次</span>" +
-      "<span class='badge " + ((stats.flip_x || stats.flip_y || stats.swap_xy) ? "bad" : "") + "'>" + axis + "</span>";
+      (mapping ? "<span class='badge bad' title='" + escAttr(stats.axis_status || axisStatus()) + "'>" + mapping + "</span>" : "");
     renderView();
     renderStats(stats);
     // download actions
@@ -7893,10 +8011,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       "<a class='btn primary' href='" + pngUrl + "' download>⬇ 下载 PNG</a>" +
       "<a class='btn primary' href='" + jpgUrl + "' download>⬇ 下载 JPG</a>" +
       zipButtons +
-      "<a class='btn ghost' href='" + files.html + "' target='_blank'>▶ 新窗口打开回放</a>" +
-      "<a class='btn ghost' href='" + files.gcode + "' download>下载 .gcode</a>" +
-      "<a class='btn ghost' href='" + files.svg + "' download>下载 .svg</a>" +
-      "<a class='btn ghost' href='" + files.stats + "' download>预览统计 JSON</a>";
+      "<a class='btn ghost' href='" + files.html + "' target='_blank' rel='noopener' title='在新窗口打开书写回放'>打开回放</a>" +
+      "<a class='btn ghost' href='" + files.gcode + "' download>下载 G-code</a>" +
+      "<a class='btn ghost' href='" + files.svg + "' download>下载 SVG</a>" +
+      "<a class='btn ghost' href='" + files.stats + "' download>统计 JSON</a>";
     loadPageElements();
   }
 
@@ -7932,7 +8050,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       BG_DRAG_MODE = false;
       BG_PICK_MODE = false;
       updateBgUI();
-      if (selected.length && (viewName === 'html' || viewName === 'live')){
+      if (selected.length && viewName === 'html'){
         viewName = 'paper';
         renderView();
       }
@@ -8030,29 +8148,34 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   }
 
   async function loadPageElements(skipFetchIfLoaded){
-    const panel = $('elemPanel');
-    if (!panel) return;
+    const seq = ++ELEM_LOAD_SEQ;
+    const edit = $('editToggle');
+    function enableEditor(enabled){
+      edit.hidden = !enabled;
+      if (!enabled) setTool(edit, false);
+    }
     if (!CURRENT_JOB || !selected.length || CURRENT_JOB_KIND !== 'pdf'){
-      panel.style.display = 'none';
+      enableEditor(false);
+      ELEM_PICK_MODE = false;
+      updateElemPickUI();
       PAGE_ELEMENTS = [];
       renderElementOverlay();
       return;
     }
     if (skipFetchIfLoaded && PAGE_ELEMENTS.length){
-      panel.style.display = 'flex';
+      enableEditor(true);
       renderElementToolbar();
       renderElementOverlay();
       return;
     }
     const page = selected[pageIndex];
-    const seq = ++ELEM_LOAD_SEQ;
     try {
       const data = await api('/api/job/' + encodeURIComponent(CURRENT_JOB) +
         '/elements?page=' + encodeURIComponent(page.page));
       if (seq !== ELEM_LOAD_SEQ) return;
       if (data.kind && data.kind !== 'pdf'){
         CURRENT_JOB_KIND = data.kind;
-        panel.style.display = 'none';
+        enableEditor(false);
         PAGE_ELEMENTS = [];
         renderElementOverlay();
         return;
@@ -8063,12 +8186,11 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       PAGE_ELEMENTS.forEach(function(e){ validIds[e.id] = true; });
       ELEM_SELECTED_IDS = ELEM_SELECTED_IDS.filter(function(id){ return !!validIds[id]; });
       ELEM_SELECTED_ID = ELEM_SELECTED_IDS.length ? ELEM_SELECTED_IDS[ELEM_SELECTED_IDS.length - 1] : "";
-      panel.style.display = PAGE_ELEMENTS.length ? 'flex' : 'none';
-      renderElementToolbar();
-      renderElementOverlay();
+      enableEditor(PAGE_ELEMENTS.length > 0);
+      updateElemPickUI();
     } catch (err) {
       if (seq === ELEM_LOAD_SEQ){
-        panel.style.display = 'none';
+        enableEditor(false);
         PAGE_ELEMENTS = [];
       }
     }
@@ -8254,7 +8376,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       const y0 = Math.max(-ph * 0.2, Math.min(ph * 1.2, b[1]));
       const w = Math.max(1.2, b[2] - b[0]);
       const h = Math.max(1.2, b[3] - b[1]);
-      const cls = "elem-box" + (active ? " active" : "") + (d.enabled ? "" : " off");
+      const cls = "elem-box" + (active ? " active" : "") + (multi ? " multi" : "") + (d.enabled ? "" : " off");
       const handles = (active && !multi)
         ? "<span class='elem-handle' data-ehandle='nw'></span>" +
           "<span class='elem-handle' data-ehandle='ne'></span>" +
@@ -8723,7 +8845,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     // Follow the sender while it is writing the same job (including automatic
     // page changes in a batch).  Only an explicitly different historical job
     // pins the query to job_id + page.
-    if (!LIVE_JOB_ID || LIVE_JOB_ID === currentJob) return "";
+    if (LIVE_FOLLOW || !LIVE_JOB_ID || LIVE_JOB_ID === currentJob) return "";
     let query = "?job_id=" + encodeURIComponent(LIVE_JOB_ID);
     if (LIVE_PAGE !== null && LIVE_PAGE !== undefined && LIVE_PAGE !== ""){
       query += "&page=" + encodeURIComponent(LIVE_PAGE);
@@ -8732,80 +8854,163 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   }
 
   function setLiveOpen(open){
-    // 实时进度常驻设备页第三列，不再折叠；open=true 时把它滚进视野。
+    // 实时进度常驻设备页，打开时把它滚进视野。
     const strip = $('liveStrip');
     if (open && strip && strip.scrollIntoView) {
-      strip.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+      strip.scrollIntoView({behavior: 'smooth', block: window.matchMedia('(max-width:1080px)').matches ? 'start' : 'nearest'});
     }
-    if (!open) { LIVE_ON = false; stopLivePolling(); }
+    if (!open) {
+      LIVE_ON = false;
+      LIVE_STOPPED = true;
+      stopLivePolling();
+      if (LIVE_RESIZE_OBS){ LIVE_RESIZE_OBS.disconnect(); LIVE_RESIZE_OBS = null; }
+      updateLiveHud();
+      updateLiveStatus();
+    }
   }
 
-  function openLiveView(jobId, page){
-    LIVE_JOB_ID = jobId || "";
-    LIVE_PAGE = (page === undefined ? null : page);
-    LIVE_TRACE = null;
+  function isDeviceLiveVisible(){
+    const dev = $('viewDevice');
+    return !!(dev && !dev.hidden) && document.visibilityState !== 'hidden';
+  }
+
+  function openLiveView(jobId, page, followCurrent){
+    const nextJob = jobId || "";
+    const nextPage = (page === undefined ? null : page);
+    const nextFollow = followCurrent !== false;
+    const sameTarget = !!(LIVE_ON && LIVE_TRACE &&
+      LIVE_JOB_ID === nextJob && LIVE_PAGE === nextPage && LIVE_FOLLOW === nextFollow);
+    LIVE_JOB_ID = nextJob;
+    LIVE_PAGE = nextPage;
+    LIVE_FOLLOW = nextFollow;
     LIVE_ON = true;
+    LIVE_STOPPED = false;
+    LIVE_ERROR = "";
+    LIVE_ERRORS = 0;
+    LIVE_EPOCH += 1;
+    stopLivePolling();
+    if (!sameTarget) LIVE_TRACE = null;
     if (window.setView) window.setView("device");
-    setLiveOpen(true);
     renderLiveView();
+    setLiveOpen(true);
   }
 
-  let LIVE_POLL_TIMER = 0;
   function stopLivePolling(){
     if (LIVE_POLL_TIMER){ clearTimeout(LIVE_POLL_TIMER); LIVE_POLL_TIMER = 0; }
+  }
+
+  function liveTraceStatus(){
+    return String((LIVE_TRACE && LIVE_TRACE.status) || "");
+  }
+
+  function liveDeviceStatus(){
+    return String((DEV_STATE && DEV_STATE.status) || "");
+  }
+
+  function liveIsActive(){
+    if (!LIVE_ON) return false;
+    const trace = liveTraceStatus();
+    const dev = liveDeviceStatus();
+    if (["ERROR", "STOPPED", "DISCONNECTED"].indexOf(dev) >= 0) return false;
+    if (["ERROR", "STOPPED", "DISCONNECTED"].indexOf(trace) >= 0) return false;
+    return ["RUNNING", "PAUSED", "WAITING_PAPER"].indexOf(trace) >= 0 ||
+      ["RUNNING", "PAUSED", "WAITING_PAPER"].indexOf(dev) >= 0;
   }
 
   function scheduleLivePolling(){
     stopLivePolling();
     if (!LIVE_ON) return;
-    const running = !!(
-      (DEV_STATE && DEV_STATE.status === "RUNNING") ||
-      (LIVE_TRACE && LIVE_TRACE.status === "RUNNING")
-    );
+    // 设备页或浏览器隐藏时先停轮询；重新显示时由 MutationObserver /
+    // visibilitychange 立即补一次刷新，再按状态恢复。
+    if (!isDeviceLiveVisible()) return;
+    const dev = liveDeviceStatus();
+    if (["ERROR", "STOPPED", "DISCONNECTED"].indexOf(dev) >= 0){
+      LIVE_STOPPED = true;
+      updateLiveHud();
+      updateLiveStatus();
+      return;
+    }
+    const retry = !!LIVE_ERROR || !LIVE_TRACE;
+    if (!liveIsActive() && !retry){
+      LIVE_STOPPED = true;
+      updateLiveHud();
+      updateLiveStatus();
+      return;
+    }
+    if (LIVE_ERROR && !LIVE_TRACE && LIVE_ERRORS >= 6){
+      LIVE_STOPPED = true;
+      updateLiveHud();
+      updateLiveStatus();
+      return;
+    }
+    LIVE_STOPPED = false;
+    const fast = liveTraceStatus() === "RUNNING" || liveDeviceStatus() === "RUNNING";
+    const delay = LIVE_ERROR ? 1000 : (fast ? 250 : 600);
+    updateLiveStatus();
     LIVE_POLL_TIMER = setTimeout(async function(){
       LIVE_POLL_TIMER = 0;
+      if (!LIVE_ON || !isDeviceLiveVisible()) return;
       await refreshLiveTrace();
       scheduleLivePolling();
-    }, running ? 250 : 1000);
+    }, delay);
   }
 
   async function refreshLiveTrace(){
-    if (LIVE_FETCHING) return;
+    if (LIVE_FETCHING || !LIVE_ON) return;
+    const epoch = LIVE_EPOCH;
     LIVE_FETCHING = true;
     try {
       const data = await devApi('/api/device/live_trace' + liveQueryString());
+      if (epoch !== LIVE_EPOCH || !LIVE_ON) return;
       LIVE_TRACE = data;
-      if (viewName === 'live'){
-        drawLiveTrace();
-        updateLiveHud();
-      }
+      LIVE_ERROR = "";
+      LIVE_ERRORS = 0;
+      LIVE_STOPPED = false;
+      updateLiveHud();
+      updateLiveStatus();
+      if (isDeviceLiveVisible()) scheduleLiveRedraw();
     } catch (err) {
-      if (viewName === 'live'){
-        const msg = $('liveMsg');
-        if (msg){
-          msg.style.display = 'block';
-          msg.textContent = "实时字迹等待中：" + err.message +
-            "（发送当前页或校准卡后自动开始）";
-        }
-      }
+      if (epoch !== LIVE_EPOCH || !LIVE_ON) return;
+      LIVE_ERROR = String((err && err.message) || err || "未知错误");
+      LIVE_ERRORS += 1;
+      updateLiveHud();
+      updateLiveStatus();
     } finally {
       LIVE_FETCHING = false;
     }
   }
 
   function liveCanvasMetrics(){
-    const box = $('viewbox');
+    const box = $('liveCanvasBox');
+    if (!box) return null;
+    const style = window.getComputedStyle(box);
+    const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
+    const borderY = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+    // 设备页隐藏时容器尺寸为 0：先不画，等显示/尺寸变化后再重绘，
+    // 避免把画布压成 0 或按错误的旧尺寸拉伸。
+    const availableWidth = Math.max(0, box.clientWidth - padX - borderX - 4);
+    const availableHeight = Math.max(0, box.clientHeight - padY - borderY - 4);
+    if (availableWidth < 24 || availableHeight < 24) return null;
     const data = LIVE_TRACE;
     const widthMm = data ? Number(data.width_mm) || 210 : 210;
     const heightMm = data ? Number(data.height_mm) || 297 : 297;
-    const availableWidth = Math.max(280, (box && box.clientWidth ? box.clientWidth : 900) - 44);
-    const availableHeight = Math.max(300, Math.min(window.innerHeight * 0.72, 900));
     const scale = Math.min(availableWidth / widthMm, availableHeight / heightMm);
+    if (!isFinite(scale) || scale <= 0) return null;
     return {
       widthMm: widthMm, heightMm: heightMm, scale: scale,
-      width: Math.max(1, Math.round(widthMm * scale)),
-      height: Math.max(1, Math.round(heightMm * scale))
+      width: Math.max(1, Math.floor(widthMm * scale)),
+      height: Math.max(1, Math.floor(heightMm * scale))
     };
+  }
+
+  function scheduleLiveRedraw(){
+    if (LIVE_REDRAW_RAF) return;
+    LIVE_REDRAW_RAF = requestAnimationFrame(function(){
+      LIVE_REDRAW_RAF = 0;
+      if (LIVE_ON && isDeviceLiveVisible()) drawLiveTrace();
+    });
   }
 
   function ensureLiveImage(){
@@ -8813,7 +9018,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     if (LIVE_IMAGE_URL === BG_STATE.url && LIVE_IMAGE) return;
     LIVE_IMAGE_URL = BG_STATE.url;
     const image = new Image();
-    image.onload = function(){ if (viewName === 'live') drawLiveTrace(); };
+    image.onload = function(){ scheduleLiveRedraw(); };
     image.src = BG_STATE.url;
     LIVE_IMAGE = image;
   }
@@ -8856,6 +9061,9 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     ctx.strokeStyle = "#d61e1e";
     ctx.lineWidth = 2.2;
     ctx.stroke();
+    // Small previews identify the crosshair in the legend so the label
+    // does not cover the first strokes.
+    if (m.width < 340){ ctx.restore(); return; }
     // Label points towards the page interior, then is clamped inside the canvas.
     const label = "ORIGIN (0,0)";
     ctx.font = "bold 14px 'Microsoft YaHei', Arial, sans-serif";
@@ -8881,6 +9089,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     const canvas = $('liveCanvas');
     if (!canvas) return;
     const m = liveCanvasMetrics();
+    if (!m) return;
     const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
     canvas.width = Math.round(m.width * dpr);
     canvas.height = Math.round(m.height * dpr);
@@ -9042,38 +9251,171 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     }
   }
 
+  function liveStatusLabel(status){
+    return {
+      RUNNING: "正在书写", PAUSED: "已暂停", WAITING_PAPER: "等待换纸",
+      IDLE: "已完成", STOPPED: "已停止", ERROR: "书写异常", DISCONNECTED: "已断开"
+    }[status] || "实时写字进度";
+  }
+
+  function effectiveLiveStatus(data){
+    const trace = String((data && data.status) || "");
+    const dev = liveDeviceStatus();
+    if (trace === "IDLE" && (Number(data.progress_pct) || 0) < 99.95) return "STOPPED";
+    if (["ERROR", "STOPPED", "DISCONNECTED"].indexOf(dev) >= 0 &&
+        ["", "RUNNING", "PAUSED", "WAITING_PAPER"].indexOf(trace) >= 0){
+      return dev;
+    }
+    return trace || dev || "IDLE";
+  }
+
+  function senderPageLabel(data){
+    // 单独发送第 N 页时，队列下标始终为 0。优先显示预览中选定的页码。
+    const source = Number(data.page || data.current_page_key);
+    const total = Math.max(1, Number(data.total_pages) || 1);
+    const index = Math.max(1, (Number(data.current_page_index) || 0) + 1);
+    if (total === 1 && Number.isInteger(source) && source > 0) return "第 " + source + " 页";
+    return "第 " + index + "/" + total + " 页";
+  }
+
+  function liveSummary(data, status){
+    const page = senderPageLabel(data);
+    const pct = Math.max(0, Math.min(100, Number(data.progress_pct) || 0));
+    const line = Number(data.current_source_line) || 0;
+    const total = Number(data.total_source_lines) || 0;
+    if (status === "RUNNING"){
+      return "正在书写 · " + page + " · 行 " +
+        line + "/" + total + " · " + pct.toFixed(1) + "%";
+    }
+    if (status === "PAUSED"){
+      return "已暂停 · 行 " + line + "/" + total + " · " + pct.toFixed(1) + "%";
+    }
+    if (status === "WAITING_PAPER"){
+      return "本页完成，等待换纸 · " + page;
+    }
+    if (status === "IDLE"){
+      return "已完成 · " + page + " · 行 " + line + "/" + total + " · 100%";
+    }
+    if (status === "STOPPED"){
+      return "已停止 · 行 " + line + "/" + total + " · " + pct.toFixed(1) + "%";
+    }
+    if (status === "ERROR") return "书写异常 · 请查看设备日志";
+    if (status === "DISCONNECTED") return "串口已断开 · 最后一帧保留";
+    return page + " · 行 " +
+      line + "/" + total + " · " + pct.toFixed(1) + "%";
+  }
+
+  function setLiveMessage(text, isError){
+    const msg = $('liveMsg');
+    if (!msg) return;
+    if (!text){
+      msg.style.display = 'none';
+      msg.textContent = '';
+      msg.className = 'live-msg';
+      return;
+    }
+    msg.style.display = 'block';
+    msg.textContent = text;
+    msg.className = 'live-msg' + (isError ? ' err' : '');
+  }
+
+  function updateLiveStatus(){
+    const sm = $('liveStripMsg');
+    const hint = $('liveStripHint');
+    const strip = $('liveStrip');
+    const data = LIVE_TRACE;
+    const status = effectiveLiveStatus(data);
+    const visible = isDeviceLiveVisible();
+    let msg = "";
+    let tone = "";
+    if (!LIVE_ON){
+      msg = "未开始 · 发送后自动回放";
+    } else if (LIVE_ERROR){
+      msg = "实时轨迹读取失败：" + LIVE_ERROR +
+        (LIVE_STOPPED ? "（已停止自动重试）" : "（自动重试中）");
+      tone = "err";
+    } else if (!visible){
+      msg = data
+        ? liveSummary(data, status) + " · 当前页面隐藏，已暂停刷新"
+        : "当前页面隐藏 · 返回后自动刷新";
+    } else if (!data){
+      msg = LIVE_FETCHING ? "正在读取轨迹…" : "等待发送…";
+    } else {
+      msg = liveSummary(data, status);
+      if (status === "ERROR") tone = "err";
+      else if (status === "IDLE" && (Number(data.progress_pct) || 0) >= 99.95) tone = "ok";
+    }
+    if (sm){
+      sm.textContent = msg;
+      sm.className = "live-strip-msg" + (tone ? " " + tone : "");
+    }
+    if (hint){
+      if (!LIVE_ON) hint.textContent = "发送后自动开始";
+      else if (LIVE_STOPPED) hint.textContent = "已停止刷新";
+      else if (!visible) hint.textContent = "已暂停 · 返回后自动刷新";
+      else {
+        const fast = status === "RUNNING" || liveDeviceStatus() === "RUNNING";
+        hint.textContent = fast ? "每 0.25 s 刷新" : "每 0.6 s 刷新";
+      }
+    }
+    if (strip){
+      strip.classList.toggle("open", LIVE_ON && status === "RUNNING");
+      strip.setAttribute("data-live-state", status.toLowerCase());
+    }
+    if (LIVE_ON && LIVE_ERROR){
+      setLiveMessage("实时字迹读取失败：" + LIVE_ERROR +
+        (LIVE_STOPPED ? "。可点【查看实时写字进度】重新尝试。" : "；将自动重试。"), true);
+    } else {
+      setLiveMessage("", false);
+    }
+  }
+
   function updateLiveHud(){
     const hud = $('liveHud');
     if (!hud) return;
     const data = LIVE_TRACE;
     if (!data){
-      hud.innerHTML = "<span class='live-dot'></span><b>实时写字进度</b><span>等待发送…</span>";
+      hud.className = "live-hud idle";
+      let text = "等待发送…";
+      if (LIVE_ERROR) text = "轨迹读取失败";
+      else if (LIVE_FETCHING) text = "正在读取轨迹…";
+      hud.innerHTML = "<span class='live-dot'></span><b>实时写字进度</b><span>" +
+        escHtml(text) + "</span>";
       return;
     }
-    const pageNo = Math.max(1, (Number(data.current_page_index) || 0) + 1);
-    const totalPages = Math.max(1, Number(data.total_pages) || 1);
+    const status = effectiveLiveStatus(data);
+    let cls = "live-hud";
+    if (status === "PAUSED") cls += " paused";
+    else if (status === "ERROR") cls += " error";
+    else if (status === "IDLE") cls += " done";
+    else if (status === "STOPPED" || status === "DISCONNECTED") cls += " idle";
+    hud.className = cls;
     const pct = Math.max(0, Math.min(100, Number(data.progress_pct) || 0));
     const line = Number(data.current_source_line) || 0;
     const totalLines = Number(data.total_source_lines) || 0;
     const xy = data.live_page_xy || [0, 0];
     const pen = data.pen_is_down ? "落笔" : "抬笔";
-    const cmd = String(data.current_command || "").slice(0, 46);
+    let written = 0;
+    const segments = data.segments || [];
+    for (let i = 0; i < segments.length; i++){
+      const seg = segments[i];
+      if (seg[4] && (Number(seg[5]) || 0) <= line) written += 1;
+    }
     hud.innerHTML =
-      "<span class='live-dot'></span><b>第 " + pageNo + "/" + totalPages + " 页</b>" +
-      "<span>已写 <b>" + pct.toFixed(1) + "%</b></span>" +
-      "<span>行 <b>" + line + "/" + totalLines + "</b></span>" +
-      "<span>笔尖 (<b>" + Number(xy[0] || 0).toFixed(1) + ", " +
+      "<div class='live-row'><b><span class='live-dot'></span>" + liveStatusLabel(status) + "</b>" +
+      "<span>" + senderPageLabel(data) + "</span>" +
+      "<span>已写 <b>" + pct.toFixed(1) + "%</b></span></div>" +
+      "<div class='live-row'><span>行 <b>" + line + "/" + totalLines + "</b></span>" +
+      "<span>已写笔画 <b>" + written + "</b></span></div>" +
+      "<div class='live-row'><span>笔尖 (<b>" + Number(xy[0] || 0).toFixed(1) + ", " +
       Number(xy[1] || 0).toFixed(1) + " mm</b>)</span>" +
-      "<span>" + pen + "</span>" +
-      (cmd ? "<span>当前指令 <code>" + escHtml(cmd) + "</code></span>" : "");
+      "<span>" + pen + "</span></div>";
   }
 
   function renderLiveView(){
     const box = $('liveBox');
     if (!box) return;
     LIVE_ON = true;
-    const sm = $('liveStripMsg');
-    if (sm) sm.textContent = "正在读取轨迹…";
     box.innerHTML =
       "<div class='live-wrap'>" +
         "<div class='live-hud' id='liveHud'>" +
@@ -9081,27 +9423,35 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
         "</div>" +
         "<div class='live-canvas-box' id='liveCanvasBox'><canvas id='liveCanvas'></canvas></div>" +
         "<div class='live-legend'>" +
-          "<span><i style='border-color:#123f8f'></i>已写笔画（深蓝）</span>" +
-          "<span><i style='border-color:#ff3b30'></i>当前笔画 / 笔尖</span>" +
-          "<span><i style='border-color:rgba(90,105,125,.45)'></i>未写笔画（淡灰）</span>" +
-          "<span><i style='border-color:#18a058;border-top-style:dashed'></i>文字紧致边界 ink_bounds</span>" +
-          "<span><i style='border-color:#d61e1e'></i>机器原点 ORIGIN (0,0)</span>" +
+          "<span><i style='border-color:#568EEE'></i>已写</span>" +
+          "<span><i style='border-color:#ff3b30'></i>当前笔尖</span>" +
+          "<span><i style='border-color:#9BA8BB'></i>未写</span>" +
+          "<span><i style='border-color:#18a058;border-top-style:dashed'></i>文字边界</span>" +
+          "<span><i style='border-color:#d61e1e'></i>机器原点 (0,0)</span>" +
         "</div>" +
         "<div class='live-msg' id='liveMsg' style='display:none'></div>" +
       "</div>";
+    if (LIVE_RESIZE_OBS){ LIVE_RESIZE_OBS.disconnect(); LIVE_RESIZE_OBS = null; }
+    const canvasBox = $('liveCanvasBox');
+    if (canvasBox && window.ResizeObserver){
+      LIVE_RESIZE_OBS = new ResizeObserver(function(){ scheduleLiveRedraw(); });
+      LIVE_RESIZE_OBS.observe(canvasBox, {box: 'border-box'});
+    }
     updateLiveHud();
+    updateLiveStatus();
     drawLiveTrace();
     requestAnimationFrame(drawLiveTrace);
     refreshLiveTrace().then(scheduleLivePolling);
   }
 
   function renderView(){
-    stopLivePolling();
     const page = selected[pageIndex];
     if (!page) return;
     const files = page.files;
+    $('results').classList.toggle('view-html', viewName === 'html');
     $('viewTabs').querySelectorAll('.viewtab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === viewName);
+      btn.setAttribute('aria-pressed', String(btn.dataset.view === viewName));
     });
     const box = $('viewbox');
     if (viewName === 'html'){
@@ -9176,6 +9526,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       }
     }
     updateBgUI();
+    if (LIVE_ON) scheduleLiveRedraw();
   }
 
   function renderStats(stats){
@@ -9184,7 +9535,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       ? Number(ink.width_mm).toFixed(2) + " × " + Number(ink.height_mm).toFixed(2) + " mm"
       : "—";
     const items = [
-      ["文字边界 (ink_bounds)", inkText],
+      ["文字边界", inkText],
       ["落笔长度", stats.pen_down_mm.toFixed(2) + " mm"],
       ["空跑长度", stats.travel_mm.toFixed(2) + " mm"],
       ["抬笔次数", String(stats.pen_lift_count)],
@@ -9202,10 +9553,12 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   }
 
   $('viewTabs').querySelectorAll('.viewtab').forEach((btn) => btn.addEventListener('click', () => {
+    if (btn.dataset.view === viewName) return;
     viewName = btn.dataset.view;
     renderView();
   }));
 
+  $('tbGenerate').addEventListener('click', () => $('generate').click());
   $('generate').addEventListener('click', function(){ generate({ directPrint: false }); });
   (function(){
     /* 原样直打（不换字体）：与“生成并仿真预览”共用转换通道，仅 direct_print 不同。 */
@@ -9300,8 +9653,15 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     const badge = $('devBadge');
     badge.textContent = (connected ? (state.port || "已连接") + " · " : "") +
       (DEV_LABELS[status] || status);
-    const liveTab = document.querySelector(".viewtab[data-view='live']");
-    if (liveTab) liveTab.classList.toggle("writing", status === "RUNNING");
+    const liveStrip = $('liveStrip');
+    if (liveStrip) liveStrip.classList.toggle("open", LIVE_ON && status === "RUNNING");
+    if (LIVE_ON && (status === "DISCONNECTED" || status === "ERROR" || status === "STOPPED")){
+      stopLivePolling();
+      LIVE_STOPPED = true;
+      LIVE_ERROR = "";
+      updateLiveHud();
+      updateLiveStatus();
+    }
     let badgeClass = "devbadge";
     if (status === "ERROR") badgeClass += " err";
     else if (active) badgeClass += " busy";
@@ -9321,6 +9681,8 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     }
 
     $('devConnect').disabled = connected;
+    $('tbConnect').disabled = connected;
+    $('connectLabel').textContent = connected ? '已连接' : '连接';
     $('devDisconnect').disabled = !connected;
     $('devRefresh').disabled = connected;
     $('devSendPage').disabled = !connected || active || !selected.length;
@@ -9335,13 +9697,12 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     const pct = Math.max(0, Math.min(100, Number(state.progress_pct || 0)));
     $('devProgressFill').style.width = pct.toFixed(2) + "%";
     const totalPages = Number(state.total_pages || 0);
-    const pageNo = Number(state.current_page_index || -1) + 1;
     let progressLabel;
     if (status === "IDLE" && totalPages > 0 && pct >= 100) {
-      progressLabel = "已完成 " + totalPages + " 页 · 100%";
+      progressLabel = "已完成 " + (totalPages === 1 ? senderPageLabel(state) : totalPages + " 页") + " · 100%";
     } else if (totalPages > 0) {
-      progressLabel = "第 " + Math.max(1, pageNo) + "/" + totalPages + " 页 · " +
-        pct.toFixed(1) + "% · 行 " + Number(state.current_line || 0) + "/" +
+      progressLabel = senderPageLabel(state) + " · " +
+        pct.toFixed(1) + "% · 指令 " + Number(state.current_line || 0) + "/" +
         Number(state.total_lines || 0);
     } else if (connected) {
       progressLabel = "已连接 · 空闲";
@@ -9638,9 +9999,12 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     }
   });
   $('devOpenLive').addEventListener('click', function(){
-    openLiveView(LIVE_JOB_ID || (DEV_STATE && DEV_STATE.current_job_id) || "",
+    const currentJob = (DEV_STATE && DEV_STATE.current_job_id) || "";
+    const job = LIVE_JOB_ID || currentJob;
+    openLiveView(job,
       LIVE_PAGE !== null ? LIVE_PAGE
-        : ((DEV_STATE && DEV_STATE.current_page_key) || (selected[pageIndex] && selected[pageIndex].page) || null));
+        : ((DEV_STATE && DEV_STATE.current_page_key) || (selected[pageIndex] && selected[pageIndex].page) || null),
+      !job || !currentJob || job === currentJob);
   });
   $('devPause').addEventListener('click', function(){
     devPost('/api/device/pause', {}, "已发送 ! 暂停");
@@ -9847,7 +10211,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
       if (!wrap.contains(ev.target)) setOpen(false);
     });
     document.addEventListener("keydown", function(ev){
-      if (ev.key === "Escape" && !pop.hidden) setOpen(false);
+      if (ev.key === "Escape" && !pop.hidden) { setOpen(false); btn.focus(); }
     });
   })();
 
@@ -9879,10 +10243,17 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     if (!pad || !head) return;
     var POS_KEY = "hybrid-float-pad-pos";
     function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+    function minTop(){
+      /* 上边界不得越过顶栏（dock）：贴在工具栏下沿再留 6px。 */
+      var bar = document.querySelector(".toolbar");
+      var bottom = bar ? bar.getBoundingClientRect().bottom : 86;
+      return Math.max(8, Math.round(bottom) + 6);
+    }
     function place(x, y){
       var w = pad.offsetWidth || 196, h = pad.offsetHeight || 74;
+      var top = minTop();
       x = clamp(x, 8, Math.max(8, window.innerWidth - w - 8));
-      y = clamp(y, 8, Math.max(8, window.innerHeight - h - 8));
+      y = clamp(y, top, Math.max(top, window.innerHeight - h - 8));
       pad.style.left = x + "px";
       pad.style.top = y + "px";
       pad.style.right = "auto";
@@ -9915,7 +10286,7 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     head.addEventListener("pointerup", endDrag);
     head.addEventListener("pointercancel", endDrag);
     window.addEventListener("resize", function(){
-      if (!pad.style.left) return;
+      if (!pad.style.left && pad.getBoundingClientRect().top >= minTop()) return;
       var r = pad.getBoundingClientRect();
       place(r.left, r.top);
     });
@@ -9936,7 +10307,6 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 <script>
 (function(){
   "use strict";
-  const q = (sel) => document.querySelector(sel);
   const viewConvert = document.getElementById("viewConvert");
   const viewDevice = document.getElementById("viewDevice");
   function setView(name){
@@ -9978,7 +10348,10 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   })();
 
   document.querySelectorAll("#viewSeg button").forEach((b) => {
-    b.addEventListener("click", () => setView(b.dataset.view));
+    b.addEventListener("click", () => {
+      setView(b.dataset.view);
+      window.scrollTo(0, 0);
+    });
   });
   const tbImport = document.getElementById("tbImport");
   if (tbImport) tbImport.addEventListener("click", () => {
@@ -9989,12 +10362,13 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
   const tbSample = document.getElementById("tbSample");
   if (tbSample) tbSample.addEventListener("click", () => {
     setView("convert");
-    const s = document.querySelector("[data-sample]") || document.getElementById("useSample");
-    if (s) s.click();
+    const s = document.getElementById("useSample");
+    if (s) { s.click(); window.scrollTo(0, 0); }
   });
   const tbConnect = document.getElementById("tbConnect");
   if (tbConnect) tbConnect.addEventListener("click", () => {
     setView("device");
+    window.scrollTo(0, 0);
     const c = document.getElementById("devConnect");
     if (c) c.click();
   });
@@ -10007,8 +10381,8 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     if (badge.classList.contains("on")) cls += " ok";
     else if (badge.classList.contains("err")) cls += " warn";
     pill.className = cls;
-    pill.innerHTML = '<span class="dot"></span>';
-    pill.appendChild(document.createTextNode(txt));
+    pill.title = txt;
+    document.getElementById('tbStatusText').textContent = txt;
   }
   if (badge && typeof MutationObserver !== "undefined") {
     new MutationObserver(syncStatus).observe(badge, {childList:true, subtree:true, characterData:true, attributes:true});
@@ -10018,52 +10392,54 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
 </script>
 <script>
 (function(){
-  const fb=document.querySelector('.form-body');
-  const h1=document.getElementById('accConvertHead'), h2=document.getElementById('accPreviewHead');
-  const rail=document.getElementById('sideRail');
-  const setA=(open)=>{ if(fb) fb.classList.toggle('steps-hidden',!open); if(h1){h1.classList.toggle('on',open);h1.setAttribute('aria-expanded',open?'true':'false');} };
-  const setB=(open)=>{ if(rail) rail.classList.toggle('acc-hidden',!open); if(h2){h2.classList.toggle('on',open);h2.setAttribute('aria-expanded',open?'true':'false');} };
-  if(h1) h1.addEventListener('click',()=>setA(h1.getAttribute('aria-expanded')!=='true'));
-  if(h2) h2.addEventListener('click',()=>setB(h2.getAttribute('aria-expanded')!=='true'));
-  setA(true); setB(true);
-  const tm=document.getElementById('textMode'), s1=document.getElementById('step1');
-  if(tm&&s1) s1.insertBefore(tm, s1.firstChild);
-  const tg=document.getElementById('tbGenerate'), g=document.getElementById('generate');
-  if(tg&&g) tg.addEventListener('click',()=>g.click());
   const sv=new URLSearchParams(location.search).get('view');
   if(sv==='device'&&typeof window.setView==='function') window.setView('device');
 })();
 </script>
 <script>
-/* VIEW-ZOOM：预览视图缩放（只影响显示，不改 contentScalePct 的整页内容缩放，也不重算 G-code） */
+/* VIEW-ZOOM：预览等比适应容器，滚轮缩放，左键拖动（只改显示，不动 G-code） */
 (function(){
   var box = document.getElementById('viewbox');
   if(!box) return;
   var z = 1, MIN = 0.25, MAX = 6;
   var pctEl = document.getElementById('vzoomPct');
   function stage(){ return box.querySelector('.paper-stage'); }
-  function sync(){ if(pctEl) pctEl.textContent = Math.round(z*100) + '%'; }
+  const smaller = document.getElementById('vzoomOut');
+  const larger = document.getElementById('vzoomIn');
+  function sync(){
+    pctEl.textContent = Math.round(z*100) + '%';
+    smaller.disabled = z <= MIN;
+    larger.disabled = z >= MAX;
+  }
+  function paint(){
+    const st = stage();
+    if (st) st.style.zoom = z;
+  }
   function apply(nz, ax, ay){
     nz = Math.min(MAX, Math.max(MIN, nz));
-    var st = stage();
-    if(!st || Math.abs(nz - z) < 0.002){ return; }
-    var r = nz / z;
-    var cx = (ax == null) ? box.clientWidth / 2 : ax;
-    var cy = (ay == null) ? box.clientHeight / 2 : ay;
-    var sx = box.scrollLeft + cx, sy = box.scrollTop + cy;
+    if(Math.abs(nz - z) < 0.002){ return; }
+    const st = stage();
+    if (!st) return;
+    const boxRect = box.getBoundingClientRect(), before = st.getBoundingClientRect();
+    if (!before.width || !before.height) return;
+    const cx = boxRect.left + (ax ?? box.clientWidth / 2);
+    const cy = boxRect.top + (ay ?? box.clientHeight / 2);
+    const u = (cx - before.left) / before.width, v = (cy - before.top) / before.height;
     z = nz;
-    st.style.zoom = z;
-    box.classList.toggle('zoomed', z > 1.001);
-    requestAnimationFrame(function(){
-      box.scrollLeft = sx * r - cx;
-      box.scrollTop  = sy * r - cy;
-    });
+    paint();
+    const after = st.getBoundingClientRect();
+    box.scrollLeft += after.left + u * after.width - cx;
+    box.scrollTop += after.top + v * after.height - cy;
     sync();
   }
-  function reset(){ z = 1; var st = stage(); if(st) st.style.zoom = 1; box.classList.remove('zoomed'); box.scrollLeft = 0; box.scrollTop = 0; sync(); }
+  function reset(){ z = 1; paint(); box.scrollLeft = 0; box.scrollTop = 0; sync(); }
+  smaller.addEventListener('click', () => apply(z / 1.25));
+  larger.addEventListener('click', () => apply(z * 1.25));
+  document.getElementById('vzoomReset').addEventListener('click', reset);
   box.addEventListener('wheel', function(ev){
-    if(!stage()) return;
-    if(ev.target && ev.target.tagName === 'IFRAME') return;
+    if(ev.defaultPrevented || !stage() || !ev.deltaY) return;
+    /* iframe（交互回放）里普通滚轮留给页面滚动，Ctrl+滚轮才缩放 */
+    if(ev.target && ev.target.tagName === 'IFRAME' && !ev.ctrlKey) return;
     ev.preventDefault();
     var rect = box.getBoundingClientRect();
     var step = ev.deltaY < 0 ? 1.12 : 1/1.12;
@@ -10071,13 +10447,66 @@ body{overflow:visible!important;height:auto!important;min-height:100vh}
     apply(z * step, ev.clientX - rect.left, ev.clientY - rect.top);
   }, {passive:false});
   box.addEventListener('dblclick', function(ev){ if(ev.target && ev.target.closest('.paper-stage')) return; reset(); });
-  /* 切换页面/视图后（#viewbox 重新渲染）重新套用缩放 */
-  new MutationObserver(function(){
+
+  /* 左键拖动：避开元素框选/背景拖动/取点等编辑态 */
+  var pan = null;
+  function editing(st){
+    return st.classList.contains('elem-pick') || st.classList.contains('bg-drag') ||
+           st.classList.contains('drag-ready') || st.classList.contains('pick-ready');
+  }
+  function blocked(t){
+    return !!(t && t.closest && t.closest('.elem-box,.elem-handle,.elem-hide-btn,.elem-overlay,.bg-handle,.bg-box'));
+  }
+  box.addEventListener('pointerdown', function(ev){
+    if(ev.button !== 0) return;
     var st = stage(); if(!st) return;
-    if(Math.abs(parseFloat(st.style.zoom || '1') - z) > 0.002){ st.style.zoom = z; box.classList.toggle('zoomed', z > 1.001); }
-  }).observe(box, {childList:true});
+    if(editing(st) || blocked(ev.target)) return;
+    pan = {x:ev.clientX, y:ev.clientY, l:box.scrollLeft, t:box.scrollTop};
+    box.classList.add('panning');
+    try{ if(ev.pointerId != null) box.setPointerCapture(ev.pointerId); }catch(e){}
+    ev.preventDefault();
+  });
+  box.addEventListener('pointermove', function(ev){
+    if(!pan) return;
+    box.scrollLeft = pan.l - (ev.clientX - pan.x);
+    box.scrollTop  = pan.t - (ev.clientY - pan.y);
+  });
+  function endPan(){ pan = null; box.classList.remove('panning'); }
+  box.addEventListener('pointerup', endPan);
+  box.addEventListener('pointercancel', endPan);
+
+  /* 切换页面/视图后（#viewbox 重新渲染）重新套用 */
+  new MutationObserver(function(){ paint(); }).observe(box, {childList:true});
   window.__viewZoom = {get: function(){return z;}, set: apply, reset: reset};
   sync();
+})();
+</script>
+<script>
+/* 进度浮层：到 100% 后自动收起；新一轮开始时恢复显示 */
+(function(){
+  var el = document.getElementById('cpMain');
+  var pct = document.getElementById('cpMainPct');
+  if(!el || !pct) return;
+  var timer = null;
+  function value(){ return parseFloat((pct.textContent || '0').replace('%','')) || 0; }
+  function hide(){ if(!el.classList.contains('done-hide')) el.classList.add('done-hide'); }
+  function show(){ if(el.classList.contains('done-hide')) el.classList.remove('done-hide'); }
+  function refresh(){
+    if(!el.classList.contains('on')){
+      show();
+      if(timer){ clearTimeout(timer); timer = null; }
+      return;
+    }
+    if(value() >= 99.95){
+      if(!timer) timer = setTimeout(function(){ timer = null; hide(); }, 750);
+    } else {
+      if(timer){ clearTimeout(timer); timer = null; }
+      show();
+    }
+  }
+  new MutationObserver(refresh).observe(pct, {childList:true, characterData:true, subtree:true});
+  new MutationObserver(refresh).observe(el, {attributes:true, attributeFilter:['class']});
+  refresh();
 })();
 </script>
 
